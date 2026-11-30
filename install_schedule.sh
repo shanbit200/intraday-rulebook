@@ -16,7 +16,7 @@ if [ "$1" = "remove" ]; then
   rm -f "$PLIST" "$TPLIST"; echo "Removed the paper-trading and token-refresh schedules."; exit 0
 fi
 
-chmod +x "$DIR/run_daily.sh"
+chmod +x "$DIR/run_daily.sh" "$DIR/refresh_daily.sh"
 mkdir -p "$HOME/Library/LaunchAgents"
 DAYS=""
 for d in 1 2 3 4 5; do
@@ -39,20 +39,22 @@ cat > "$PLIST" <<PL
 </dict></plist>
 PL
 # Token refresh: every day (weekends too) at 8:30 AM and 8:30 PM, so the 24-hour token never lapses
-if [ -x "$DIR/.venv/bin/python" ]; then PY="$DIR/.venv/bin/python"; else PY="$(command -v python3)"; fi
 cat > "$TPLIST" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>$TLABEL</string>
-  <key>ProgramArguments</key><array><string>$PY</string><string>$DIR/refresh_token.py</string></array>
+  <key>ProgramArguments</key><array><string>/bin/bash</string><string>$DIR/refresh_daily.sh</string></array>
   <key>WorkingDirectory</key><string>$DIR</string>
+  <key>EnvironmentVariables</key><dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
   <key>StartCalendarInterval</key><array>
     <dict><key>Hour</key><integer>8</integer><key>Minute</key><integer>30</integer></dict>
     <dict><key>Hour</key><integer>20</integer><key>Minute</key><integer>30</integer></dict>
   </array>
-  <key>StandardOutPath</key><string>$DIR/paper/token.log</string>
-  <key>StandardErrorPath</key><string>$DIR/paper/token.log</string>
+  <key>StandardOutPath</key><string>$DIR/paper/launchd.out</string>
+  <key>StandardErrorPath</key><string>$DIR/paper/launchd.err</string>
 </dict></plist>
 PL
 mkdir -p "$DIR/paper"
@@ -61,3 +63,4 @@ launchctl bootstrap "gui/$(id -u)" "$TPLIST"
 echo "Scheduled: Dhan token refresh daily at 8:30 AM and 8:30 PM (log: paper/token.log)."
 echo "Scheduled: paper trading every Monday-Friday at 9:05 AM."
 echo "Logs: $DIR/paper/logs/   Test now with: launchctl kickstart gui/$(id -u)/$LABEL"
+echo "Test the token job now with: launchctl kickstart gui/$(id -u)/$TLABEL ; then: cat paper/token.log"
