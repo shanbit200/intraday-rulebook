@@ -35,7 +35,8 @@ scheduled jobs make it hands-off.
 - Backtests on Dhan (up to 5 years), Yahoo (about 60 days), your CSVs, or synthetic data
 - Paper trading on live Dhan candles, with an HTML day-summary email
 - Automatic Dhan token renewal and macOS scheduling
-- 23 tests
+- Runs on your Mac (launchd) or on Heroku (Scheduler + Postgres)
+- 25 tests
 
 **The daily summary email**
 
@@ -49,7 +50,7 @@ pip install -r requirements.txt
 python run_backtest.py --synthetic                # checks the code on random sample data
 python run_backtest.py --yahoo                    # free: 40 large caps, last ~60 days of 5-min bars
 python run_backtest.py --yahoo RELIANCE SBIN TCS  # your own list
-python -m pytest -q tests                         # 23 tests (Dhan ones use a fake server)
+python -m pytest -q tests                         # 25 tests (Dhan ones use a fake server)
 ```
 
 Results land in `results/`: `trades.csv` (the journal), `days.csv` (bias,
@@ -117,6 +118,12 @@ It uses `.venv` if present, logs each day to `paper/logs/`, and on market holida
 stops by 9:45 when no candles arrive. Bias comes from Nifty's opening gap, since
 GIFT Nifty can't be read automatically. The Mac must be awake at 9:05 and stay awake
 until about 3:15. The Dhan token is refreshed automatically (below).
+
+### Run it on Heroku instead
+
+Don't want to keep the Mac awake? [HEROKU.md](HEROKU.md) runs the same daily job on
+Heroku Scheduler, keeping the token and journal in Heroku Postgres. One command sets it
+up: `bash deploy_heroku.sh`.
 
 ### Dhan token: automatic refresh
 

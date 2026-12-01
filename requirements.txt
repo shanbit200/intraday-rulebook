@@ -1,4 +1,5 @@
 numpy>=1.24
 pandas>=2.0
-yfinance>=0.2.40   # optional, for free Yahoo data
-pytest            # optional, for tests
+psycopg[binary]>=3.1   # Heroku Postgres (only used when DATABASE_URL is set)
+yfinance>=0.2.40       # optional, for free Yahoo data
+pytest                 # optional, for tests

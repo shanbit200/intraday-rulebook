@@ -54,12 +54,18 @@ def load_env(path: str = ".env") -> None:
         os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
 
+def saved_token() -> str:
+    """On Heroku the renewed token lives in Postgres (see intraday/store.py)."""
+    from . import store
+    return (store.get("dhan_token") or "") if store.using_db() else ""
+
+
 class DhanClient:
     def __init__(self, client_id: Optional[str] = None, access_token: Optional[str] = None,
                  cache_dir: str = "data/cache/dhan", min_interval: float = 0.22, verbose: bool = True):
         load_env()
         self.client_id = client_id or os.environ.get("DHAN_CLIENT_ID", "")
-        self.access_token = access_token or os.environ.get("DHAN_ACCESS_TOKEN", "")
+        self.access_token = access_token or saved_token() or os.environ.get("DHAN_ACCESS_TOKEN", "")
         if not self.access_token:
             raise DhanError("No Dhan access token. Put DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in a .env file "
                             "(see .env.example) or in your environment.")

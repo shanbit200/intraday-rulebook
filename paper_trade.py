@@ -34,6 +34,7 @@ from intraday.data import load_meta
 from intraday.dhan import DhanClient, DhanError
 from intraday.journal import COLUMNS, summary_stats
 from intraday.notify import Mailer, entry_email, exit_email, summary_email
+from intraday import store
 from run_backtest import NIFTY_200_SAMPLE, load_universe
 
 OUT = "paper"
@@ -118,11 +119,10 @@ def cycle(client, universe, watch, daily, meta, cfg, day, now, gift, seen, refre
                                "notes": f"stop {t.stop:.2f} remaining {t.remaining}"} for t in res.open_positions])
     pd.concat([closed, open_rows]).to_csv(os.path.join(OUT, "today.csv"), index=False)
     if not closed.empty:
-        jp = os.path.join(OUT, "journal.csv")
-        j = pd.read_csv(jp) if os.path.exists(jp) else pd.DataFrame(columns=COLUMNS)
-        j = pd.concat([j, closed])
+        j = store.read_journal()
+        j = pd.concat([j if j is not None else pd.DataFrame(columns=COLUMNS), closed])
         j["entry_time"] = pd.to_datetime(j["entry_time"]).astype(str)
-        j.drop_duplicates(["symbol", "entry_time"], keep="last").to_csv(jp, index=False)
+        store.write_journal(j.drop_duplicates(["symbol", "entry_time"], keep="last"))
     print(f"  day P&L so far: Rs {closed['net_pnl'].sum() if not closed.empty else 0:+.0f} "
           f"({len(closed)} closed, {len(res.open_positions)} open)")
     if notifier:
@@ -134,22 +134,19 @@ cycle.bars = {}
 
 
 class Notifier:
-    """Sends each email once, remembering what was sent in paper/emailed.txt (survives restarts)."""
+    """Sends each email once, remembering what was sent (paper/emailed.txt, or Postgres on Heroku)."""
 
     def __init__(self, mode: str, capital: float):
         self.mode, self.capital = mode, capital
         self.mailer = Mailer(preview_dir=os.path.join(OUT, "emails"))
-        self.log = os.path.join(OUT, "emailed.txt")
-        self.sent = set(open(self.log).read().split("\n")) if os.path.exists(self.log) else set()
+        self.sent = store.read_emailed()
 
     def _once(self, key, build):
         if key in self.sent:
             return
         self.mailer.send(*build())
         self.sent.add(key)
-        os.makedirs(OUT, exist_ok=True)
-        with open(self.log, "a") as f:
-            f.write(key + "\n")
+        store.add_emailed(key)
 
     def on_cycle(self, res, cfg):
         if self.mode in ("off", "summary"):
@@ -174,11 +171,9 @@ class Notifier:
             if key in self.sent:
                 return
             self.sent.add(key)
-            os.makedirs(OUT, exist_ok=True)
-            with open(self.log, "a") as f:
-                f.write(key + "\n")
-        jp = os.path.join(OUT, "journal.csv")
-        js = summary_stats(pd.read_csv(jp), self.capital) if os.path.exists(jp) else {}
+            store.add_emailed(key)
+        jdf = store.read_journal()
+        js = summary_stats(jdf, self.capital) if jdf is not None else {}
         ld = res.last_day
         self.mailer.send(*summary_email(day, ld["bias"], ld["watchlist"], res.trades, res.open_positions,
                                         ld["halted"], js, self.capital))
@@ -247,9 +242,9 @@ def main():
         notifier.summary(res, day)
     else:
         print("Stopped before 3:10 PM, so no day summary was emailed. Run again after the close to send it.")
-    jp = os.path.join(OUT, "journal.csv")
-    if os.path.exists(jp):
-        s = summary_stats(pd.read_csv(jp), cfg.capital)
+    jdf = store.read_journal()
+    if jdf is not None:
+        s = summary_stats(jdf, cfg.capital)
         print(f"\nPaper journal so far: {s.get('trades', 0)} trades, win rate {s.get('win_rate_pct')}%, "
               f"expectancy Rs {s.get('expectancy_rs')} per trade, net Rs {s.get('total_net_pnl')}")
 
