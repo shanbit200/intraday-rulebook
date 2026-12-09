@@ -35,8 +35,9 @@ scheduled jobs make it hands-off.
 - Backtests on Dhan (up to 5 years), Yahoo (about 60 days), your CSVs, or synthetic data
 - Paper trading on live Dhan candles, with an HTML day-summary email
 - Automatic Dhan token renewal and macOS scheduling
+- Daily log in a Google Sheet: one row per date plus every trade ([setup](google_sheet/README.md))
 - Runs on your Mac (launchd) or on Heroku (Scheduler + Postgres)
-- 25 tests
+- 27 tests
 
 **The daily summary email**
 
@@ -50,7 +51,7 @@ pip install -r requirements.txt
 python run_backtest.py --synthetic                # checks the code on random sample data
 python run_backtest.py --yahoo                    # free: 40 large caps, last ~60 days of 5-min bars
 python run_backtest.py --yahoo RELIANCE SBIN TCS  # your own list
-python -m pytest -q tests                         # 25 tests (Dhan ones use a fake server)
+python -m pytest -q tests                         # 27 tests (Dhan ones use a fake server)
 ```
 
 Results land in `results/`: `trades.csv` (the journal), `days.csv` (bias,

@@ -34,7 +34,7 @@ from intraday.data import load_meta
 from intraday.dhan import DhanClient, DhanError
 from intraday.journal import COLUMNS, summary_stats
 from intraday.notify import Mailer, entry_email, exit_email, summary_email
-from intraday import store
+from intraday import gsheet, store
 from run_backtest import NIFTY_200_SAMPLE, load_universe
 
 OUT = "paper"
@@ -230,23 +230,42 @@ def main():
             first = False
             if res is None and now.time() >= datetime.strptime("09:45", "%H:%M").time():
                 print(f"No candles for {day.date()} by 9:45. Treating it as a market holiday and stopping.")
+                gsheet.push(gsheet.day_payload(day, "No data (holiday or Dhan problem)", journal=store.read_journal(),
+                                               capital=cfg.capital, note="no candles by 9:45"))
                 return
             if a.once or now.time() >= cfg.square_off:
                 break
             nxt = now.floor("5min") + timedelta(minutes=5, seconds=20)   # 20 s after the next candle closes
             _time.sleep(max(5, (nxt - ist_now()).total_seconds()))
 
+    day_over = replay or ist_now().time() >= cfg.square_off
     if replay:
         notifier.summary(res, day, once_per_day=False)
-    elif ist_now().time() >= cfg.square_off:          # the trading day is over
+    elif day_over:                                    # the trading day is over
         notifier.summary(res, day)
     else:
         print("Stopped before 3:10 PM, so no day summary was emailed. Run again after the close to send it.")
+    sheet_day(res, day, cfg, day_over)
     jdf = store.read_journal()
     if jdf is not None:
         s = summary_stats(jdf, cfg.capital)
         print(f"\nPaper journal so far: {s.get('trades', 0)} trades, win rate {s.get('win_rate_pct')}%, "
               f"expectancy Rs {s.get('expectancy_rs')} per trade, net Rs {s.get('total_net_pnl')}")
+
+
+def sheet_day(res, day, cfg, day_over: bool):
+    """One row per date in the Google Sheet (if GSHEET_URL is set)."""
+    if not gsheet.configured():
+        return
+    if res is None or not res.last_day:
+        gsheet.push(gsheet.day_payload(day, "No data", journal=store.read_journal(), capital=cfg.capital))
+        return
+    ld = res.last_day
+    status = ("Stopped early" if not day_over else "Daily limit hit" if ld["halted"]
+              else "Traded" if not res.trades.empty else "No trades")
+    skips = "; ".join(f"{k}: {v}" for k, v in (ld.get("skips") or {}).items())
+    gsheet.push(gsheet.day_payload(day, status, ld["bias"], ld["watchlist"], res.trades, res.open_positions,
+                                   ld["halted"], store.read_journal(), cfg.capital, note=skips[:300]))
 
 
 def send_samples(cfg, mode="summary"):
