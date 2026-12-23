@@ -279,7 +279,9 @@ class Backtester:
     def _open_trade(self, s, sig, raw_price, t, cand, orng, limits, open_trades, capital):
         c = self.cfg
         side = sig["side"]
-        open_risk = sum(tr.remaining * abs(tr.entry - tr.stop) for tr in open_trades.values())
+        # a stop trailed past entry locks in profit, so it carries no risk
+        open_risk = sum(tr.remaining * max(0.0, (tr.entry - tr.stop) * (1 if tr.is_long else -1))
+                        for tr in open_trades.values())
         ok, why = limits.can_trade(s, open_risk)
         if not ok:
             return why
@@ -291,6 +293,9 @@ class Backtester:
         qty = position_size(capital, entry, stop, c, margin_in_use=margin_used)
         if qty < 1:
             return "size < 1 share"
+        ok, why = limits.can_trade(s, open_risk, qty * abs(entry - stop))
+        if not ok:
+            return why
         tg = targets(side, entry, stop, c)
         limits.record_entry(s)
         return Trade(symbol=s, side=side, entry_time=t, entry=entry, stop=stop, qty=qty,

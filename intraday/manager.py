@@ -151,7 +151,9 @@ class DailyLimits:
         if net_pnl < 0:
             self.losers += 1
 
-    def can_trade(self, symbol: str, open_risk: float = 0.0) -> (bool, str):
+    def can_trade(self, symbol: str, open_risk: float = 0.0, new_risk: float = 0.0) -> (bool, str):
+        """`open_risk`: what the open trades lose if stopped out. `new_risk`: the same for
+        the trade being considered, once its size is known."""
         c = self.cfg
         if self.trades_taken >= c.max_trades_per_day:
             return False, "max trades for the day"
@@ -160,6 +162,8 @@ class DailyLimits:
         # count risk on open trades so we can't blow through the daily loss cap
         if -(self.realized - open_risk) >= self.capital * c.max_daily_loss_pct / 100:
             return False, "daily loss limit"
+        if open_risk + new_risk - self.realized > self.capital * c.max_daily_loss_pct / 100:
+            return False, "could exceed daily loss limit"
         if c.one_trade_per_stock_per_day and symbol in self.symbols_traded:
             return False, "already traded this stock today"
         return True, ""

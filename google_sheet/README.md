@@ -53,6 +53,9 @@ Expectancy ₹/trade, Note (skip reasons), Updated.
 **Trades** tab: every paper trade with entry, stop, quantity, exit, exit reason, T1 hit,
 costs, net P&L and R.
 
-Re-sending a date replaces its rows, so replays and re-runs never duplicate anything.
+Re-sending a date replaces its rows, so re-runs never duplicate anything. Replays (`--date`)
+don't touch the sheet unless you add `--to-journal`. The backfill keeps the bias, watchlist,
+status and note a row already has; this needs the current `Code.gs`, so if you set the sheet
+up earlier, paste it in again and deploy a new version.
 If you change `Code.gs` later, use **Deploy → Manage deployments → edit → New version**
 so the URL stays the same.

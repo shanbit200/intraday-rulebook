@@ -66,7 +66,7 @@ def run_cycles(client, day, times):
     return sorted([(t.symbol, t.entry_time) for t in res.closed_trades + res.open_positions]), watch, res
 
 
-def run_main(monkeypatch, client, day, start, square_off):
+def run_main(monkeypatch, client, day, start, square_off, args=("--email", "off")):
     clock = SimpleNamespace(now=start)
     client.clock = clock
     monkeypatch.setattr(paper_trade, "ist_now", lambda: clock.now)
@@ -76,7 +76,7 @@ def run_main(monkeypatch, client, day, start, square_off):
     monkeypatch.setattr(paper_trade, "NIFTY_200_SAMPLE", list(BARS))
     monkeypatch.setattr(paper_trade, "load_meta", lambda p: META)
     monkeypatch.setattr(paper_trade, "Config", lambda capital: Config(capital=capital, square_off=square_off.time()))
-    monkeypatch.setattr(sys, "argv", ["paper_trade.py", "--email", "off"])
+    monkeypatch.setattr(sys, "argv", ["paper_trade.py", *args])
     paper_trade.main()
     return clock.now
 
@@ -163,3 +163,37 @@ def test_dropped_replies_are_retried_then_reported(monkeypatch, tmp_path, error)
     with pytest.raises(DhanError):
         c._post("/x", {}, retries=2)
     assert len(calls) == 3
+
+
+def test_replay_leaves_the_journal_alone_unless_asked(monkeypatch):
+    t = long_trade()
+    day = pd.Timestamp(t["entry_time"]).normalize()
+    pushed = []
+    monkeypatch.setattr(paper_trade.gsheet, "configured", lambda: True)
+    monkeypatch.setattr(paper_trade.gsheet, "push", pushed.append)
+    later = pd.DataFrame([{"symbol": "LATER", "entry_time": str(day + timedelta(days=5)), "net_pnl": 1.0,
+                           "side": "BUY", "r_multiple": 1.0, "costs": 0.0}])
+    paper_trade.store.write_journal(later)
+    args = ("--email", "off", "--date", str(day.date()))
+    run_main(monkeypatch, FakeClient(), day, day, day + timedelta(hours=15, minutes=10), args)
+    assert pd.read_csv("paper/journal.csv")["symbol"].tolist() == ["LATER"] and not pushed
+    assert t["symbol"] in pd.read_csv("paper/replay/today.csv")["symbol"].tolist()
+    run_main(monkeypatch, FakeClient(), day, day, day + timedelta(hours=15, minutes=10), args + ("--to-journal",))
+    j = pd.read_csv("paper/journal.csv")["symbol"].tolist()
+    assert t["symbol"] in j and j[-1] == "LATER"                      # kept in date order
+    assert pushed[0]["day"]["total_trades"] == len(j) - 1             # totals as of the replayed day
+
+
+@pytest.mark.parametrize("fails, marked", [(0, True), (2, True), (9, False)])
+def test_summary_is_marked_sent_only_when_sent(monkeypatch, fails, marked):
+    monkeypatch.setattr(paper_trade, "_time", SimpleNamespace(sleep=lambda s: None))
+    day = pd.Timestamp(long_trade()["entry_time"]).normalize()
+    _, _, res = run_cycles(FakeClient(), day, [day + timedelta(hours=15, minutes=16)])
+    n = paper_trade.Notifier("summary", 100_000)
+    tries = []
+    n.mailer = SimpleNamespace(configured=True, send=lambda *a: tries.append(1) or len(tries) > fails)
+    n.summary(res, day)
+    assert (f"summary|{day.date()}" in paper_trade.store.read_emailed()) == marked
+    assert len(tries) == min(fails + 1, 3)
+    n.summary(res, day)                                               # a re-run resends only if it never went out
+    assert (len(tries) > min(fails + 1, 3)) == (not marked)

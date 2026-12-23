@@ -66,18 +66,30 @@ def save_csv(bars: Dict[str, pd.DataFrame], path: str) -> None:
     pd.concat(frames).to_csv(path, index=False)
 
 
+def _flag(v, column: str) -> bool:
+    """Yes/no cell of a CSV. Blank means no; anything unclear is an error, not a guess."""
+    if pd.isna(v):
+        return False
+    s = str(v).strip().lower()
+    if s in ("true", "yes", "y", "1", "1.0"):
+        return True
+    if s in ("false", "no", "n", "0", "0.0", ""):
+        return False
+    raise ValueError(f"{column}: expected yes/no or True/False, got {v!r}")
+
+
 def load_meta(path: Optional[str]) -> Dict[str, StockMeta]:
-    """CSV: symbol, sector, in_ban_list, in_asm_gsm, circuit_band_pct (any missing column -> default)."""
+    """CSV: symbol, sector, in_ban_list, in_asm_gsm, circuit_band_pct (missing column or blank cell -> default)."""
     if not path or not os.path.exists(path):
         return {}
     df = pd.read_csv(path)
     out = {}
     for _, r in df.iterrows():
         out[str(r["symbol"])] = StockMeta(
-            sector=str(r.get("sector", "UNKNOWN")),
-            in_ban_list=bool(r.get("in_ban_list", False)),
-            in_asm_gsm=bool(r.get("in_asm_gsm", False)),
-            circuit_band_pct=float(r.get("circuit_band_pct", 20.0)),
+            sector=str(r["sector"]) if pd.notna(r.get("sector")) else "UNKNOWN",
+            in_ban_list=_flag(r.get("in_ban_list"), "in_ban_list"),
+            in_asm_gsm=_flag(r.get("in_asm_gsm"), "in_asm_gsm"),
+            circuit_band_pct=float(r["circuit_band_pct"]) if pd.notna(r.get("circuit_band_pct")) else 20.0,
         )
     return out
 

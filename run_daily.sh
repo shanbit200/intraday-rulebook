@@ -11,5 +11,7 @@ LOG="paper/logs/$(date +%Y-%m-%d).log"
   "$PY" refresh_token.py || echo "token refresh failed; trying with the current token"
   # -u writes the log as it goes; caffeinate -i stops the Mac idling to sleep until the run ends
   /usr/bin/caffeinate -i "$PY" -u paper_trade.py $PAPER_ARGS
-  echo "=== $(date) finished (exit $?) ==="
+  code=$?
+  echo "=== $(date) finished (exit $code) ==="
 } >> "$LOG" 2>&1
+exit $code

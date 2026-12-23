@@ -26,6 +26,8 @@ function doPost(e) {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
 
     var d = sheet(ss, 'Daily', DAILY_HEAD);
+    var old = findRow(d, date);          // a backfill lists columns it doesn't know in body.keep
+    if (old) (body.keep || []).forEach(function (k) { day[k] = old[DAILY.indexOf(k)]; });
     removeRows(d, date);
     d.appendRow(DAILY.map(function (k) { return day[k] === undefined ? '' : day[k]; }));
     sortByDate(d, DAILY.length);
@@ -54,6 +56,15 @@ function sheet(ss, name, head) {
     s.getRange('A:A').setNumberFormat('@');
   }
   return s;
+}
+
+function findRow(s, date) {              // this date's values, or null
+  var n = s.getLastRow();
+  if (n < 2) return null;
+  var dates = s.getRange(2, 1, n - 1, 1).getDisplayValues();
+  for (var i = 0; i < dates.length; i++)
+    if (dates[i][0] === date) return s.getRange(i + 2, 1, 1, DAILY.length).getValues()[0];
+  return null;
 }
 
 function removeRows(s, date) {           // delete this date's rows, bottom up

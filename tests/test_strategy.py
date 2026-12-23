@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 
 from intraday import Backtester, Config
-from intraday.data import synthetic_market
+from intraday.data import load_meta, synthetic_market
 from intraday.journal import summary_stats
 from intraday.manager import DailyLimits, Trade
 from intraday.premarket import (BEARISH, BULLISH, NEUTRAL, Candidate, StockMeta, build_watchlist,
@@ -137,6 +137,35 @@ def test_daily_limits():
     lim = DailyLimits(CFG, 100_000)
     lim.record_entry("A")
     assert lim.can_trade("A")[1] == "already traded this stock today"
+
+
+def test_daily_loss_cap_counts_the_new_trade():
+    lim = DailyLimits(CFG, 100_000)
+    lim.record_entry("A"); lim.record_closed(-1000); lim.record_entry("B")
+    assert lim.can_trade("C", 1000, 500)[0]              # exactly 2.5% is allowed
+    assert lim.can_trade("C", 1000, 1000)[1] == "could exceed daily loss limit"
+
+
+def test_locked_in_profit_is_not_open_risk():
+    bt = Backtester({}, CFG)
+    lim = DailyLimits(CFG, 100_000)
+    orng, sig = OpeningRange(100, 98, 1, 2), {"side": "BUY", "high": 101, "low": 99}
+    def opened(stop):
+        tr = T(); tr.qty = tr.remaining = 1000; tr.stop = stop
+        return bt._open_trade("Y", sig, 100, tr.entry_time, cand(), orng, lim, {"X": tr}, 100_000)
+    assert opened(98) == "could exceed daily loss limit"  # Rs 2000 at risk + Rs 1000 new
+    assert isinstance(opened(102), Trade)                  # stop trailed past entry
+
+
+def test_meta_flags(tmp_path):
+    p = tmp_path / "m.csv"
+    p.write_text("symbol,sector,in_ban_list,in_asm_gsm,circuit_band_pct\nA,IT,True,no,10\nB,,,No,\nC,IT,yes,0,20\n")
+    m = load_meta(str(p))
+    assert [(m[s].in_ban_list, m[s].in_asm_gsm) for s in "ABC"] == [(True, False), (False, False), (True, False)]
+    assert m["B"].sector == "UNKNOWN" and m["B"].circuit_band_pct == 20 and m["A"].circuit_band_pct == 10
+    p.write_text("symbol,in_ban_list\nA,maybe\n")
+    with pytest.raises(ValueError, match="in_ban_list"):
+        load_meta(str(p))
 
 
 def test_expectancy_formula():

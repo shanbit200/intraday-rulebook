@@ -52,3 +52,17 @@ def test_push_day(monkeypatch):
 def test_not_configured(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path); monkeypatch.delenv("GSHEET_URL", raising=False)
     assert not gsheet.configured() and not gsheet.push({"day": {}, "trades": []})
+
+
+def test_backfill_asks_the_sheet_to_keep_what_the_journal_lacks(monkeypatch):
+    import sync_sheet
+    pushed = []
+    monkeypatch.setattr(gsheet, "configured", lambda: True)
+    monkeypatch.setattr(gsheet, "push", pushed.append)
+    monkeypatch.setattr(sync_sheet.store, "read_journal", lambda: pd.DataFrame([
+        {"symbol": "INFY", "side": "BUY", "entry_time": "2026-12-08 09:40", "gross_pnl": 5.0, "costs": 1.0,
+         "net_pnl": 4.0, "r_multiple": 0.1}]))
+    monkeypatch.setattr("sys.argv", ["sync_sheet.py"])
+    sync_sheet.main()
+    assert {"bias", "watchlist", "status"} <= set(pushed[0]["keep"]) <= set(pushed[0]["day"])
+    assert "net_pnl" not in pushed[0]["keep"]

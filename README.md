@@ -37,7 +37,7 @@ scheduled jobs make it hands-off.
 - Automatic Dhan token renewal and macOS scheduling
 - Daily log in a Google Sheet: one row per date plus every trade ([setup](google_sheet/README.md))
 - Runs on your Mac (launchd) or on Heroku (Scheduler + Postgres)
-- 36 tests
+- 44 tests
 
 **The daily summary email**
 
@@ -51,7 +51,7 @@ pip install -r requirements.txt
 python run_backtest.py --synthetic                # checks the code on random sample data
 python run_backtest.py --yahoo                    # free: 40 large caps, last ~60 days of 5-min bars
 python run_backtest.py --yahoo RELIANCE SBIN TCS  # your own list
-python -m pytest -q tests                         # 36 tests (Dhan ones use a fake server)
+python -m pytest -q tests                         # 44 tests (Dhan ones use a fake server)
 ```
 
 Results land in `results/`: `trades.csv` (the journal), `days.csv` (bias,
@@ -85,10 +85,12 @@ python run_backtest.py --dhan --universe data/universe.txt       # one NSE symbo
 ```bash
 python paper_trade.py --gift 0.6        # start any time after 9:00; runs until about 3:15 PM
 python paper_trade.py --date 2026-11-27 # replay a past day (try this on a weekend)
+python paper_trade.py --date 2026-11-27 --to-journal   # replay and record it, e.g. a day the Mac was off
 ```
 
    Output goes to `paper/`: `journal.csv` (all paper trades, for the weekly review),
-   `today.csv`, `events.log`.
+   `today.csv`, `events.log`. Replays write to `paper/replay/` and leave the journal and
+   Google Sheet alone unless you add `--to-journal`.
 
 ### Email: daily summary
 
@@ -179,7 +181,8 @@ Every threshold is in `intraday/config.py`. Change one with
   slippage per side and approximate Zerodha-style charges (brokerage, STT,
   exchange, GST, stamp). If a stop and a target fall in the same bar, the stop
   is assumed to come first.
-- **Daily loss cap** counts open risk too, so a new trade can't push you past it.
+- **Daily loss cap** counts open risk and the new trade's own risk, so a new trade is
+  skipped if everything stopping out would pass the cap (before charges and gaps).
 
 ## Getting 6–12 months of data
 

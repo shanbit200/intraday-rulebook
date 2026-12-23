@@ -8,12 +8,14 @@ backtest, so paper results and backtest results follow the same rules.
   python paper_trade.py --gift 0.6              # GIFT Nifty % change sets the bias (else Nifty's opening gap)
   python paper_trade.py --once                  # one update and exit
   python paper_trade.py --date 2026-11-27       # replay a past day as if live (handy on weekends)
+  python paper_trade.py --date 2026-11-27 --to-journal   # also record it, e.g. a day the Mac was off
 
 Files written to paper/:
   journal.csv     every closed paper trade (kept across days)
   today.csv       today's trades and open positions
   events.log      entries and exits as they happen
   emails/         a copy of every email (HTML), sent or not
+  replay/         today.csv and events.log of replays (--date), kept apart from live results
 
 Email (set SMTP_* and EMAIL_TO in .env, see .env.example):
   --email summary   one day-summary email after the 3:10 PM square-off (default)
@@ -62,7 +64,8 @@ def fmt_trade(t) -> str:
             f"T1 {t.t1:.2f}{' (hit)' if t.t1_hit else ''}  T2 {t.t2:.2f}  left {t.remaining}")
 
 
-def cycle(client, universe, watch, daily, meta, cfg, day, now, gift, seen, refresh_all, notifier=None):
+def cycle(client, universe, watch, daily, meta, cfg, day, now, gift, seen, refresh_all, notifier=None,
+          record=True, out=OUT):
     start = day - timedelta(days=45)                  # history for EMAs, avg volume and RVOL
     syms = universe if refresh_all or not watch else watch
     fresh = client.load_intraday(syms, start, day)
@@ -110,7 +113,7 @@ def cycle(client, universe, watch, daily, meta, cfg, day, now, gift, seen, refre
         print("  DAILY LIMIT HIT: no new trades today")
 
     # ---- events and files ----
-    os.makedirs(OUT, exist_ok=True)
+    os.makedirs(out, exist_ok=True)
     events = []
     for t in res.open_positions:
         key = ("open", t.symbol, t.entry_time)
@@ -128,19 +131,19 @@ def cycle(client, universe, watch, daily, meta, cfg, day, now, gift, seen, refre
             seen.add(key)
             seen.add(("open", r["symbol"], pd.Timestamp(r["entry_time"])))
     if events:
-        with open(os.path.join(OUT, "events.log"), "a") as f:
+        with open(os.path.join(out, "events.log"), "a") as f:
             f.write("\n".join(events) + "\n")
         print("\n".join("  >>> " + e for e in events))
 
     open_rows = pd.DataFrame([{"symbol": t.symbol, "side": t.side, "entry_time": t.entry_time, "entry": round(t.entry, 2),
                                "initial_stop": round(t.initial_stop, 2), "qty": t.qty, "exit_reason": "OPEN",
                                "notes": f"stop {t.stop:.2f} remaining {t.remaining}"} for t in res.open_positions])
-    pd.concat([closed, open_rows]).to_csv(os.path.join(OUT, "today.csv"), index=False)
-    if not closed.empty:
+    pd.concat([closed, open_rows]).to_csv(os.path.join(out, "today.csv"), index=False)
+    if record and not closed.empty:
         j = store.read_journal()
         j = pd.concat([j if j is not None else pd.DataFrame(columns=COLUMNS), closed])
         j["entry_time"] = pd.to_datetime(j["entry_time"]).astype(str)
-        store.write_journal(j.drop_duplicates(["symbol", "entry_time"], keep="last"))
+        store.write_journal(j.drop_duplicates(["symbol", "entry_time"], keep="last").sort_values("entry_time", kind="stable"))
     print(f"  day P&L so far: Rs {closed['net_pnl'].sum() if not closed.empty else 0:+.0f} "
           f"({len(closed)} closed, {len(res.open_positions)} open)")
     if notifier:
@@ -163,7 +166,14 @@ class Notifier:
     def _once(self, key, build):
         if key in self.sent:
             return
-        self.mailer.send(*build())
+        if self._send(build()):
+            self._mark(key)
+
+    def _send(self, email) -> bool:
+        """True when there is nothing more to do: it was sent, or email isn't set up."""
+        return self.mailer.send(*email) or not self.mailer.configured
+
+    def _mark(self, key):
         self.sent.add(key)
         store.add_emailed(key)
 
@@ -185,17 +195,21 @@ class Notifier:
         """Day summary. Live runs send it once per date; replays send it every time."""
         if self.mode == "off" or res is None or not res.last_day:
             return
-        if once_per_day:
-            key = f"summary|{pd.Timestamp(day).date()}"
-            if key in self.sent:
-                return
-            self.sent.add(key)
-            store.add_emailed(key)
+        key = f"summary|{pd.Timestamp(day).date()}"
+        if once_per_day and key in self.sent:
+            return
         jdf = store.read_journal()
         js = summary_stats(jdf, self.capital) if jdf is not None else {}
         ld = res.last_day
-        self.mailer.send(*summary_email(day, ld["bias"], ld["watchlist"], res.trades, res.open_positions,
-                                        ld["halted"], js, self.capital))
+        email = summary_email(day, ld["bias"], ld["watchlist"], res.trades, res.open_positions,
+                              ld["halted"], js, self.capital)
+        for wait in (60, 60, 0):                      # the run ends after this, so retry now
+            if self._send(email):
+                if once_per_day:
+                    self._mark(key)
+                return
+            _time.sleep(wait)
+        print("  The day summary could not be emailed. Run paper_trade.py again today to retry.")
 
 
 def main():
@@ -206,9 +220,13 @@ def main():
     ap.add_argument("--capital", type=float, default=100_000)
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--date", help="replay a past day, YYYY-MM-DD")
+    ap.add_argument("--to-journal", action="store_true",
+                    help="with --date: add the replayed trades to the paper journal and Google Sheet")
     ap.add_argument("--email", choices=["all", "exits", "summary", "off"], default="summary")
     ap.add_argument("--test-email", action="store_true", help="send sample emails and exit")
     a = ap.parse_args()
+    if a.to_journal and not a.date:
+        ap.error("--to-journal needs --date")
 
     cfg = Config(capital=a.capital)
     if a.test_email:
@@ -237,7 +255,10 @@ def main():
 
     if replay:
         now = day + timedelta(hours=15, minutes=30)
-        _, res = cycle(client, universe, watch, daily, meta, cfg, day, now, a.gift, seen, refresh_all=True, notifier=notifier)
+        _, res = cycle(client, universe, watch, daily, meta, cfg, day, now, a.gift, seen, refresh_all=True, notifier=notifier,
+                       record=a.to_journal, out=os.path.join(OUT, "replay"))
+        if not a.to_journal:
+            print("  Replay only: the paper journal and Google Sheet are unchanged (add --to-journal to record it).")
     else:
         first, res = True, None
         while True:
@@ -268,7 +289,8 @@ def main():
         notifier.summary(res, day)
     else:
         print("Stopped before 3:15 PM, so no day summary was emailed. Run again after the close to send it.")
-    sheet_day(res, day, cfg, day_over)
+    if not replay or a.to_journal:
+        sheet_day(res, day, cfg, day_over)
     jdf = store.read_journal()
     if jdf is not None:
         s = summary_stats(jdf, cfg.capital)
@@ -284,11 +306,14 @@ def sheet_day(res, day, cfg, day_over: bool):
         gsheet.push(gsheet.day_payload(day, "No data", journal=store.read_journal(), capital=cfg.capital))
         return
     ld = res.last_day
+    j = store.read_journal()
+    if j is not None:                                 # running totals as of that day
+        j = j[pd.to_datetime(j["entry_time"]) < pd.Timestamp(day) + timedelta(days=1)]
     status = ("Stopped early" if not day_over else "Daily limit hit" if ld["halted"]
               else "Traded" if not res.trades.empty else "No trades")
     skips = "; ".join(f"{k}: {v}" for k, v in (ld.get("skips") or {}).items())
     gsheet.push(gsheet.day_payload(day, status, ld["bias"], ld["watchlist"], res.trades, res.open_positions,
-                                   ld["halted"], store.read_journal(), cfg.capital, note=skips[:300]))
+                                   ld["halted"], j, cfg.capital, note=skips[:300]))
 
 
 def send_samples(cfg, mode="summary"):

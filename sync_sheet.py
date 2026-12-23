@@ -5,7 +5,8 @@
   python3 sync_sheet.py --date 2026-12-08
 
 paper_trade.py already updates the sheet after each day; use this for past days
-or after setting the sheet up. Re-sending a date replaces its rows.
+or after setting the sheet up. Re-sending a date replaces its rows,
+but keeps the bias, watchlist, status and note the sheet already has (needs the current Code.gs).
 """
 import argparse
 import sys
@@ -39,8 +40,10 @@ def main():
         upto = j[j["date"] <= d]
         day = j[j["date"] == d]
         status = "Traded" if not day.empty else "No trades"
-        gsheet.push(gsheet.day_payload(d, status, trades=day, journal=upto, capital=cap,
-                                       note="backfilled from the journal"))
+        p = gsheet.day_payload(d, status, trades=day, journal=upto, capital=cap, note="backfilled from the journal")
+        # The journal doesn't have these, so a row that is already in the sheet keeps its own.
+        p["keep"] = ["status", "bias", "watchlist", "open_at_end", "daily_limit_hit", "note"]
+        gsheet.push(p)
 
 
 if __name__ == "__main__":
