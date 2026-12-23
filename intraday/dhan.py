@@ -17,6 +17,7 @@ Endpoints (https://api.dhan.co/v2):
     POST /marketfeed/ltp      last price for up to 1000 instruments, 1 call/second
 Data APIs allow 5 calls/second.
 """
+import http.client
 import io
 import json
 import os
@@ -96,11 +97,12 @@ class DhanClient:
                     _time.sleep(1.5 * (attempt + 1))
                     continue
                 raise DhanError(f"Dhan {path} failed (HTTP {e.code}): {text[:300]}") from None
-            except urllib.error.URLError as e:
+            except (OSError, http.client.HTTPException, ValueError) as e:
+                # URLError, a timeout or dropped connection while reading, or a garbled reply
                 if attempt < retries:
                     _time.sleep(1.5 * (attempt + 1))
                     continue
-                raise DhanError(f"Could not reach Dhan ({e.reason})") from None
+                raise DhanError(f"Could not reach Dhan ({getattr(e, 'reason', None) or repr(e)})") from None
         return {}
 
     # ---------------- security IDs ----------------

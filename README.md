@@ -37,7 +37,7 @@ scheduled jobs make it hands-off.
 - Automatic Dhan token renewal and macOS scheduling
 - Daily log in a Google Sheet: one row per date plus every trade ([setup](google_sheet/README.md))
 - Runs on your Mac (launchd) or on Heroku (Scheduler + Postgres)
-- 27 tests
+- 36 tests
 
 **The daily summary email**
 
@@ -51,7 +51,7 @@ pip install -r requirements.txt
 python run_backtest.py --synthetic                # checks the code on random sample data
 python run_backtest.py --yahoo                    # free: 40 large caps, last ~60 days of 5-min bars
 python run_backtest.py --yahoo RELIANCE SBIN TCS  # your own list
-python -m pytest -q tests                         # 27 tests (Dhan ones use a fake server)
+python -m pytest -q tests                         # 36 tests (Dhan ones use a fake server)
 ```
 
 Results land in `results/`: `trades.csv` (the journal), `days.csv` (bias,
@@ -83,7 +83,7 @@ python run_backtest.py --dhan --universe data/universe.txt       # one NSE symbo
    open positions every 5 minutes, and logs simulated trades. **No orders are sent.**
 
 ```bash
-python paper_trade.py --gift 0.6        # start any time after 9:00; runs until 3:10 PM
+python paper_trade.py --gift 0.6        # start any time after 9:00; runs until about 3:15 PM
 python paper_trade.py --date 2026-11-27 # replay a past day (try this on a weekend)
 ```
 
@@ -118,7 +118,7 @@ bash install_schedule.sh remove   # stop it
 It uses `.venv` if present, logs each day to `paper/logs/`, and on market holidays
 stops by 9:45 when no candles arrive. Bias comes from Nifty's opening gap, since
 GIFT Nifty can't be read automatically. The Mac must be awake at 9:05 and stay awake
-until about 3:15. The Dhan token is refreshed automatically (below).
+until about 3:20. The Dhan token is refreshed automatically (below).
 
 ### Run it on Heroku instead
 

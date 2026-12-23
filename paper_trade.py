@@ -44,6 +44,15 @@ def ist_now() -> pd.Timestamp:
     return pd.Timestamp.now(tz="Asia/Kolkata").tz_localize(None)
 
 
+def merge_bars(old, new):
+    """Add newly fetched candles to the ones we have. A failed download returns only cached
+    past days, so replacing instead of merging would lose today's candles."""
+    if old is None or old.empty:
+        return new
+    df = pd.concat([old, new])
+    return df[~df.index.duplicated(keep="last")].sort_index()
+
+
 def closed_only(bars, now):
     return {s: df[df.index + timedelta(minutes=5) <= now] for s, df in bars.items()}
 
@@ -57,22 +66,31 @@ def cycle(client, universe, watch, daily, meta, cfg, day, now, gift, seen, refre
     start = day - timedelta(days=45)                  # history for EMAs, avg volume and RVOL
     syms = universe if refresh_all or not watch else watch
     fresh = client.load_intraday(syms, start, day)
-    cycle.bars.update(fresh)
+    if refresh_all:
+        # only the watchlist is fetched after this, so give failed symbols a second chance now
+        missing = [s for s in syms if s not in fresh or fresh[s].empty or fresh[s].index[-1] < day]
+        if len(missing) < len(syms):                  # all missing = holiday, nothing to retry
+            fresh.update(client.load_intraday(missing, start, day) if missing else {})
+    for s, df in fresh.items():
+        cycle.bars[s] = merge_bars(cycle.bars.get(s), df)
     bars = closed_only(cycle.bars, now)
-    idx = None
-    if gift is None:
+    # The whole day is replayed every cycle, so its bias must not change once set.
+    idx, chg = None, gift if gift is not None else cycle.bias.get(day.date())
+    if chg is None:
         try:
             idx = client.intraday("NIFTY", day - timedelta(days=7), day)
             idx = idx[idx.index + timedelta(minutes=5) <= now]
         except DhanError as e:
             print(f"  NIFTY index: {e} (falling back to the universe's median gap)")
-    bias_series = {day.date(): gift} if gift is not None else None
+    bias_series = {day.date(): chg} if chg is not None else None
     bt = Backtester(bars, cfg, daily=daily, meta=meta, index_bars=idx, bias_series=bias_series)
     res = bt.run(start=str(day.date()), end=str(day.date()), live=True)
     ld = res.last_day
     if not ld or ld["date"] != day.date():
         print(f"[{now:%H:%M}] no data for {day.date()} yet")
         return [], None
+    if gift is None:
+        cycle.bias.setdefault(day.date(), ld["bias_change_pct"])
 
     # ---- print status ----
     print(f"\n[{now:%H:%M}] bias {ld['bias']} ({ld['bias_change_pct']:+.2f}%)" if ld["bias_change_pct"] == ld["bias_change_pct"]
@@ -131,6 +149,7 @@ def cycle(client, universe, watch, daily, meta, cfg, day, now, gift, seen, refre
 
 
 cycle.bars = {}
+cycle.bias = {}          # date -> index % change, fixed at the first cycle that has data
 
 
 class Notifier:
@@ -212,6 +231,9 @@ def main():
     print("Loading daily history for the filters ...")
     daily = client.load_daily(universe, day - timedelta(days=200), day - timedelta(days=1))
     seen, watch = set(), []
+    # The square-off fills on the 3:10 candle, which is complete only at 3:15.
+    end_at = day + timedelta(hours=cfg.square_off.hour, minutes=cfg.square_off.minute + cfg.bar_minutes)
+    give_up_at = end_at + timedelta(minutes=15)       # if that candle is late or a download fails
 
     if replay:
         now = day + timedelta(hours=15, minutes=30)
@@ -233,18 +255,19 @@ def main():
                 gsheet.push(gsheet.day_payload(day, "No data (holiday or Dhan problem)", journal=store.read_journal(),
                                                capital=cfg.capital, note="no candles by 9:45"))
                 return
-            if a.once or now.time() >= cfg.square_off:
+            still_open = res is not None and bool(res.open_positions)
+            if a.once or now >= give_up_at or (now >= end_at and not still_open):
                 break
             nxt = now.floor("5min") + timedelta(minutes=5, seconds=20)   # 20 s after the next candle closes
             _time.sleep(max(5, (nxt - ist_now()).total_seconds()))
 
-    day_over = replay or ist_now().time() >= cfg.square_off
+    day_over = replay or ist_now() >= end_at
     if replay:
         notifier.summary(res, day, once_per_day=False)
     elif day_over:                                    # the trading day is over
         notifier.summary(res, day)
     else:
-        print("Stopped before 3:10 PM, so no day summary was emailed. Run again after the close to send it.")
+        print("Stopped before 3:15 PM, so no day summary was emailed. Run again after the close to send it.")
     sheet_day(res, day, cfg, day_over)
     jdf = store.read_journal()
     if jdf is not None:
