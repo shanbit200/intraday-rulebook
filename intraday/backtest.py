@@ -12,6 +12,7 @@ For each trading day it:
   5. journals every trade.
 No information from later bars is used to make a decision on an earlier bar.
 """
+import copy
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional, Set, Tuple
@@ -26,8 +27,9 @@ from .journal import Journal, breakdown, summary_stats, weekly_stats
 from .manager import DailyLimits, Trade
 from .premarket import (NEUTRAL, StockMeta, build_candidate, build_watchlist, market_bias,
                         sector_trends_from_gaps)
-from .risk import apply_slippage, choose_stop, position_size, targets
-from .signals import BarContext, OpeningRange, entry_signal, opening_range, skip_reason
+from .risk import Targets, apply_slippage, pick_stop, position_size, targets
+from .signals import BarContext, OpeningRange, opening_range, skip_reason
+from .strategies import Snapshot, get_strategy
 
 
 @dataclass
@@ -42,10 +44,11 @@ class BacktestResult:
     open_positions: List[Trade] = field(default_factory=list)   # live/paper mode only
     last_day: dict = field(default_factory=dict)                 # bias, watchlist, opening ranges of the last day
     closed_trades: List[Trade] = field(default_factory=list)    # Trade objects, same order as `trades`
+    strategy: str = "orb"
 
     def report(self) -> str:
         s = self.stats
-        lines = ["=== Backtest summary ==="]
+        lines = [f"=== Backtest summary: {self.strategy} ==="]
         for k, v in s.items():
             lines.append(f"{k:>22}: {v}")
         if not self.by_exit.empty:
@@ -74,6 +77,7 @@ class Backtester:
                  events: Optional[Set[Tuple[date, str]]] = None,
                  compound: bool = False):
         self.cfg = cfg
+        self.strategy = get_strategy(cfg.strategy)
         self.bars = {s: b for s, b in bars.items() if not b.empty}
         daily = daily or {}
         self.daily = {s: daily[s] if s in daily and not daily[s].empty else to_daily(b) for s, b in self.bars.items()}
@@ -85,11 +89,23 @@ class Backtester:
         self.compound = compound
         self._prepare()
 
+    def with_config(self, cfg: Config) -> "Backtester":
+        """The same data under another Config (e.g. another strategy), without redoing the
+        indicators unless their settings differ."""
+        other = copy.copy(self)
+        other.cfg, other.strategy = cfg, get_strategy(cfg.strategy)
+        used = ("ema_fast", "ema_slow", "atr_period", "avg_5m_vol_lookback_days", "market_open", "or_minutes")
+        if any(getattr(cfg, k) != getattr(self.cfg, k) for k in used):
+            other._prepare()
+        return other
+
     # ---------- precompute indicators per symbol ----------
     def _prepare(self):
         c = self.cfg
         self.ind: Dict[str, pd.DataFrame] = {}
         self.or_vol_hist: Dict[str, pd.Series] = {}
+        self.by_day: Dict[str, Dict[pd.Timestamp, pd.DataFrame]] = {}
+        self._cands: Dict[pd.Timestamp, list] = {}       # candidates per day, before filters and scores
         for s, b in self.bars.items():
             df = b.copy()
             df["vwap"] = session_vwap(df)
@@ -102,6 +118,7 @@ class Backtester:
             avg_prev = mean_bar_vol.shift(1).rolling(c.avg_5m_vol_lookback_days, min_periods=5).mean()
             df["avg5"] = avg_prev.reindex(day).values
             self.ind[s] = df
+            self.by_day[s] = dict(iter(df.groupby(day)))
             # opening-range volume per day, for RVOL
             tod = df.index - day
             or_mask = (tod >= timedelta(hours=c.market_open.hour, minutes=c.market_open.minute)) & \
@@ -122,6 +139,28 @@ class Backtester:
             chg = float(np.median(gaps)) if gaps else np.nan
         return market_bias(chg, self.cfg), chg
 
+    def _candidates(self, d: pd.Timestamp) -> list:
+        """Every stock that has data on day `d` and enough history before it."""
+        if d in self._cands:
+            return self._cands[d]
+        out = []
+        for s, days in self.by_day.items():
+            dd = self.daily[s]
+            hist = dd[dd.index < d]
+            today = days.get(d)
+            if today is None or len(hist) < 21:
+                continue
+            m = self.meta.get(s, StockMeta())
+            m = StockMeta(sector=m.sector, in_ban_list=m.in_ban_list, in_asm_gsm=m.in_asm_gsm,
+                          circuit_band_pct=m.circuit_band_pct,
+                          has_news=(d.date(), s) in self.news,
+                          event_pending=(d.date(), s) in self.events)
+            cand = build_candidate(s, hist, today["open"].iloc[0], m, self.cfg)
+            if cand:
+                out.append(cand)
+        self._cands[d] = out
+        return out
+
     def run(self, start: Optional[str] = None, end: Optional[str] = None, live: bool = False) -> BacktestResult:
         """live=True (paper trading): trades still open on the last day are returned
         in `open_positions` instead of being closed at the last price."""
@@ -138,21 +177,7 @@ class Backtester:
 
         for d in all_days:
             # ---------- Phase 1: pre-market ----------
-            cands = []
-            for s, df in self.ind.items():
-                dd = self.daily[s]
-                hist = dd[dd.index < d]
-                today = df[df.index.normalize() == d]
-                if today.empty or len(hist) < 21:
-                    continue
-                m = self.meta.get(s, StockMeta())
-                m = StockMeta(sector=m.sector, in_ban_list=m.in_ban_list, in_asm_gsm=m.in_asm_gsm,
-                              circuit_band_pct=m.circuit_band_pct,
-                              has_news=(d.date(), s) in self.news,
-                              event_pending=(d.date(), s) in self.events)
-                cand = build_candidate(s, hist, today["open"].iloc[0], m, c)
-                if cand:
-                    cands.append(cand)
+            cands = self._candidates(d)
             if not cands:
                 continue
             bias, bias_chg = self._bias_for(d, cands)
@@ -162,8 +187,7 @@ class Backtester:
             # ---------- Phase 2: opening range + RVOL ----------
             active: Dict[str, Tuple[object, OpeningRange, pd.DataFrame]] = {}
             for cand in wl:
-                df = self.ind[cand.symbol]
-                today = df[df.index.normalize() == d]
+                today = self.by_day[cand.symbol][d]
                 orng = opening_range(today, c)
                 if orng is None:
                     continue
@@ -221,15 +245,16 @@ class Backtester:
                     atr_ext = row["atr5"] if c.extension_atr_source == "5m" else cand.atr14
                     bc = BarContext(row["close"], row["high"], row["low"], row["volume"], row["vwap"],
                                     row["ema_f"], row["ema_s"], row["avg5"], atr_ext)
-                    side = entry_signal(bc, orng, bias, c)
-                    if side is None:
+                    seen = today.iloc[: today.index.get_loc(t) + 1]          # nothing after this candle
+                    signal = self.strategy.signal(Snapshot(bc, seen, orng, bias, cand), c)
+                    if signal is None:
                         continue
-                    why = skip_reason(side, bc, orng, cand.prev_close, cand.meta.circuit_band_pct,
-                                      cand.meta.event_pending, c)
+                    why = skip_reason(signal.side, bc, orng, cand.prev_close, cand.meta.circuit_band_pct,
+                                      cand.meta.event_pending, c, signal.level, signal.level is not None)
                     if why:
                         skips[s] = why
                         continue
-                    sig = {"side": side, "high": row["high"], "low": row["low"], "time": t}
+                    sig = {"side": signal.side, "signal": signal, "time": t}
                     if c.fill_on_next_open:
                         pending[s] = sig
                     else:
@@ -273,6 +298,7 @@ class Backtester:
             res.open_positions = [tr for tr in open_trades.values() if tr.is_open]
         res.last_day = last_day if all_days else {}
         res.closed_trades = journal.trades
+        res.strategy = c.strategy
         return res
 
     # ---------- Steps 12-14 at the moment of entry ----------
@@ -286,9 +312,12 @@ class Backtester:
         if not ok:
             return why
         entry = apply_slippage(raw_price, is_buy=(side == "BUY"), cfg=c)
-        stop = choose_stop(side, entry, orng.high, orng.low, sig["high"], sig["low"], c)
+        stop = pick_stop(side, entry, sig["signal"].stops, c)
         if stop is None:
             return "no sensible stop"
+        target = sig["signal"].target
+        if target is not None and (target - entry) * (1 if side == "BUY" else -1) < c.min_reward_r * abs(entry - stop):
+            return "target too close for the risk"
         margin_used = sum(tr.remaining * tr.entry for tr in open_trades.values())
         qty = position_size(capital, entry, stop, c, margin_in_use=margin_used)
         if qty < 1:
@@ -296,8 +325,8 @@ class Backtester:
         ok, why = limits.can_trade(s, open_risk, qty * abs(entry - stop))
         if not ok:
             return why
-        tg = targets(side, entry, stop, c)
+        tg = Targets(target, target, abs(entry - stop)) if c.target_vwap else targets(side, entry, stop, c)
         limits.record_entry(s)
         return Trade(symbol=s, side=side, entry_time=t, entry=entry, stop=stop, qty=qty,
-                     t1=tg.t1, t2=tg.t2, score=cand.score,
+                     t1=tg.t1, t2=tg.t2, score=cand.score, setup=c.strategy, target_vwap=c.target_vwap,
                      notes=f"ORH {orng.high:.2f} ORL {orng.low:.2f} RVOL {orng.rvol:.2f}")

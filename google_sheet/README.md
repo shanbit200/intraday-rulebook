@@ -48,14 +48,15 @@ From then on every run updates the sheet automatically, including holidays
 **Daily** tab, one row per date, green for a profit day and red for a loss day:
 Date, Status, Bias, Watchlist, Trades, Wins, Losses, Gross ₹, Costs ₹, Net ₹, Total R,
 Open at end, Daily limit hit, All trades so far, Net ₹ so far, Win rate % so far,
-Expectancy ₹/trade, Note (skip reasons), Updated.
+Expectancy ₹/trade, Note (skip reasons), Updated, Strategy. The "so far" columns count that
+strategy only, and a date has one row per strategy you ran.
 
 **Trades** tab: every paper trade with entry, stop, quantity, exit, exit reason, T1 hit,
 costs, net P&L and R.
 
 Re-sending a date replaces its rows, so re-runs never duplicate anything. Replays (`--date`)
 don't touch the sheet unless you add `--to-journal`. The backfill keeps the bias, watchlist,
-status and note a row already has; this needs the current `Code.gs`, so if you set the sheet
-up earlier, paste it in again and deploy a new version.
+status and note a row already has; this needs the current `Code.gs`, as does
+keeping strategies apart, so if you set the sheet up earlier, paste it in again and deploy a new version.
 If you change `Code.gs` later, use **Deploy → Manage deployments → edit → New version**
 so the URL stays the same.

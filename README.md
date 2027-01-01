@@ -27,6 +27,7 @@ scheduled jobs make it hands-off.
 
 ## Features
 
+- Four selectable strategies on one engine, with a side-by-side comparison
 - Pre-market scan: market bias, liquidity and volatility filters, catalyst scoring, top-5 watchlist, pivots and key levels
 - Opening range with relative-volume filter, long and short breakout entries, skip rules
 - Stop placement, 1% risk sizing, half off at 1.5R, stop to entry, 9 EMA trail, VWAP and 3:10 PM exits
@@ -37,7 +38,7 @@ scheduled jobs make it hands-off.
 - Automatic Dhan token renewal and macOS scheduling
 - Daily log in a Google Sheet: one row per date plus every trade ([setup](google_sheet/README.md))
 - Runs on your Mac (launchd) or on Heroku (Scheduler + Postgres)
-- 44 tests
+- 56 tests
 
 **The daily summary email**
 
@@ -51,13 +52,38 @@ pip install -r requirements.txt
 python run_backtest.py --synthetic                # checks the code on random sample data
 python run_backtest.py --yahoo                    # free: 40 large caps, last ~60 days of 5-min bars
 python run_backtest.py --yahoo RELIANCE SBIN TCS  # your own list
-python -m pytest -q tests                         # 44 tests (Dhan ones use a fake server)
+python -m pytest -q tests                         # 56 tests (Dhan ones use a fake server)
 ```
 
 Results land in `results/`: `trades.csv` (the journal), `days.csv` (bias,
 watchlist, RVOL survivors, skips per day), `weekly.csv`, `equity.csv`, `summary.txt`.
 
-For paper trading:
+### Choose a strategy
+
+| Name | Idea | Stop | Exit |
+|---|---|---|---|
+| `orb` (default) | Close beyond the 9:15–9:30 range on 1.5× volume | Breakout candle or other side of the range | T1/T2, 9 EMA trail, VWAP, 3:10 PM |
+| `vwap_pullback` | 6 closes on one side of VWAP, a dip to it, then a close back in the trend's direction | Beyond the last 3 candles | Same as `orb` |
+| `prev_day_breakout` | First close beyond yesterday's high/low on 1.5× volume | Breakout candle | Same as `orb` |
+| `vwap_reversion` | Neutral bias, price 2+ ATR from VWAP, then a candle closing beyond the previous one's high/low, from 10:00 | Beyond the last 3 candles | Close at or past VWAP, or 3:10 PM |
+
+```bash
+python run_backtest.py --list-strategies
+python run_backtest.py --yahoo --strategy vwap_pullback
+python run_backtest.py --yahoo --compare          # all of them on the same data
+python paper_trade.py --strategy vwap_pullback    # or set STRATEGY=vwap_pullback in .env
+```
+
+Stock filters, watchlist, position size, costs and daily limits are the same for all.
+`--compare` also shows the first 70% and last 30% of the days separately: a strategy that
+does well in only one of them may just have been lucky. Paper trading runs one strategy at
+a time; the journal, emails and Google Sheet keep each strategy's results apart.
+
+**Add your own:** put a `Strategy` subclass in `intraday/strategies/` (copy
+`prev_day_breakout.py`), return a `Signal` with a side and stop prices, and list it in
+`ALL` in `intraday/strategies/__init__.py`. Its `settings` can change any `Config` field.
+
+For a quick live look with the `orb` rules only:
 
 ```bash
 python scan_today.py premarket --gift 0.6 --news TCS   # 8:30-9:15: watchlist + key levels
@@ -155,7 +181,7 @@ fails, add `data/dhan_symbols.csv` with columns `symbol,security_id`.
 | 5–6 | Gap/news catalyst, score, top 5 | `premarket.score_candidate`, `build_watchlist` |
 | 7 | PDH/PDL/PDC, pivot, R1/S1, swing S/R | `premarket.key_levels` |
 | 8 | Opening range (9:15–9:30), RVOL ≥ 1.5 | `signals.opening_range`, `backtest` |
-| 9–10 | Long/short breakout rules | `signals.entry_signal` |
+| 9–10 | Long/short breakout rules | `strategies/orb.py`, `signals.entry_signal` |
 | 11 | Too extended / near circuit / event pending | `signals.skip_reason` |
 | 12–14 | Stop, size, T1/T2 | `risk.choose_stop`, `position_size`, `targets` |
 | 15–16 | Book half at T1, stop to entry, 9 EMA trail, VWAP exit, 3:10 PM square-off | `manager.Trade.on_bar` |
@@ -163,7 +189,7 @@ fails, add `data/dhan_symbols.csv` with columns `symbol,security_id`.
 | 18 | Journal, win rate, R:R, expectancy, weekly review | `journal` |
 
 Every threshold is in `intraday/config.py`. Change one with
-`Config().with_(min_rvol=2.0)` and re-run.
+`strategy_config("orb", min_rvol=2.0)` and re-run.
 
 ## Design choices
 

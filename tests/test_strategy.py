@@ -10,6 +10,7 @@ from intraday.manager import DailyLimits, Trade
 from intraday.premarket import (BEARISH, BULLISH, NEUTRAL, Candidate, StockMeta, build_watchlist,
                                 market_bias, passes_filters, score_candidate)
 from intraday.risk import choose_stop, position_size, targets
+from intraday.strategies import Signal
 from intraday.signals import BarContext, OpeningRange, entry_signal, skip_reason
 
 CFG = Config(include_costs=False, slippage_pct=0.0)
@@ -149,7 +150,7 @@ def test_daily_loss_cap_counts_the_new_trade():
 def test_locked_in_profit_is_not_open_risk():
     bt = Backtester({}, CFG)
     lim = DailyLimits(CFG, 100_000)
-    orng, sig = OpeningRange(100, 98, 1, 2), {"side": "BUY", "high": 101, "low": 99}
+    orng, sig = OpeningRange(100, 98, 1, 2), {"side": "BUY", "signal": Signal("BUY", {"candle": 99})}
     def opened(stop):
         tr = T(); tr.qty = tr.remaining = 1000; tr.stop = stop
         return bt._open_trade("Y", sig, 100, tr.entry_time, cand(), orng, lim, {"X": tr}, 100_000)

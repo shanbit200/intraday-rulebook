@@ -10,6 +10,10 @@ from datetime import time
 
 @dataclass
 class Config:
+    # Which entry rules to use (see intraday/strategies). Build the Config with
+    # strategies.strategy_config(name) so that the strategy's own settings apply too.
+    strategy: str = "orb"
+
     # ---- Step 1: market bias (GIFT Nifty / index gap, in %) ----
     bias_bull_pct: float = 0.5
     bias_bear_pct: float = -0.5
@@ -78,6 +82,15 @@ class Config:
     t1_book_fraction: float = 0.5
     t2_r: float = 2.5
     move_stop_to_entry_after_t1: bool = True
+
+    # ---- the other strategies (starting points, untested) ----
+    pullback_trend_bars: int = 6                 # vwap_pullback: this many closes on the trend's side of VWAP first
+    pullback_touch_pct: float = 0.1              # vwap_pullback: "touches VWAP" = within 0.1%
+    stretch_atr: float = 2.0                     # vwap_reversion: at least 2 x 5-min ATR away from VWAP
+    swing_stop_bars: int = 3                     # stop beyond the low/high of the last 3 candles ...
+    stop_buffer_atr: float = 0.5                 # ... or 0.5 x ATR further if that is too close
+    target_vwap: bool = False                    # exit at VWAP instead of T1/T2 (vwap_reversion)
+    min_reward_r: float = 1.0                    # with a VWAP target: skip if it is less than 1R away
 
     # ---- Steps 15/16: management and exits ----
     trail_with_ema_after_t1: bool = True

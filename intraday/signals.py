@@ -64,10 +64,13 @@ def entry_signal(bar: BarContext, orng: OpeningRange, bias: str, cfg: Config = C
 
 
 def skip_reason(side: str, bar: BarContext, orng: OpeningRange, prev_close: float,
-                circuit_band_pct: float, event_pending: bool, cfg: Config = Config()) -> Optional[str]:
-    """Step 11. Returns a reason string if the trade should be skipped."""
-    level = orng.high if side == "BUY" else orng.low
-    if bar.atr_ext and not np.isnan(bar.atr_ext):
+                circuit_band_pct: float, event_pending: bool, cfg: Config = Config(),
+                level: Optional[float] = None, check_extension: bool = True) -> Optional[str]:
+    """Step 11. Returns a reason string if the trade should be skipped.
+    `level` is the breakout level; by default the opening-range high or low."""
+    if level is None:
+        level = orng.high if side == "BUY" else orng.low
+    if check_extension and bar.atr_ext and not np.isnan(bar.atr_ext):
         if abs(bar.close - level) > cfg.max_extension_atr * bar.atr_ext:
             return "too extended from breakout"
     band = (circuit_band_pct or cfg.circuit_band_pct) / 100

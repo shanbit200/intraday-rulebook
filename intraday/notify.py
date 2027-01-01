@@ -30,7 +30,8 @@ FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-
 
 REASONS = {"stop": "Stop-loss hit", "vwap": "Closed across VWAP", "time": "3:10 PM square-off",
            "T1": "Target 1 (half booked)", "T2": "Target 2", "trail": "Trailing stop (9 EMA)",
-           "breakeven": "Stop at entry after T1", "eod": "Data ended"}
+           "breakeven": "Stop at entry after T1", "eod": "Data ended",
+           "vwap_target": "Reached VWAP (target)"}
 
 
 def rs(x: float, sign: bool = False) -> str:
@@ -60,6 +61,13 @@ def pnl_color(x: float) -> str:
 
 
 # ---------------- building blocks ----------------
+def _targets(t):
+    """Target rows for one trade."""
+    if t.target_vwap:
+        return [("Target", f"VWAP (was {px(t.t1)} at the signal)", GREEN)]
+    return [("Target 1 (book half)", px(t.t1), GREEN), ("Target 2", px(t.t2), GREEN)]
+
+
 def _shell(title: str, subtitle: str, body: str, accent: str = INK) -> str:
     return f"""<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(title)}</title></head>
@@ -137,17 +145,18 @@ def entry_email(t, bias: str, capital: float):
     body += _rows([
         ("Side", _side_badge(t.side), None),
         ("Stop-loss", px(t.initial_stop), RED),
-        ("Target 1 (book half)", px(t.t1), GREEN),
-        ("Target 2", px(t.t2), GREEN),
+        *_targets(t),
         ("Position value", rs(t.entry * t.qty), None),
         ("Risk as % of capital", f"{risk / capital * 100:.2f}%", None),
         ("Market bias", bias, None),
+        ("Strategy", html.escape(t.setup), None),
         ("Setup", html.escape(t.notes), MUTED),
     ])
     title = f"{t.symbol} · {'Long' if t.is_long else 'Short'} entered"
     html_ = _shell(title, f"{t.entry_time:%A, %d %b %Y · %H:%M} IST", body, GREEN if t.is_long else RED)
+    goal = "target VWAP" if t.target_vwap else f"T1 {t.t1:.2f}, T2 {t.t2:.2f}"
     text = (f"Paper entry {t.side} {t.symbol} {t.qty} @ {t.entry:.2f}, stop {t.initial_stop:.2f}, "
-            f"T1 {t.t1:.2f}, T2 {t.t2:.2f}, risk Rs {risk:.0f}. Simulated, no order placed.")
+            f"{goal}, risk Rs {risk:.0f}. Simulated, no order placed.")
     return sub, html_, text
 
 
@@ -167,7 +176,8 @@ def exit_email(t, row: dict, day_pnl: float, day_trades: int, capital: float):
         ("Side", _side_badge(t.side), None),
         ("Entry", f"{t.qty:,} @ {px(t.entry)} · {t.entry_time:%H:%M}", None),
         ("Initial stop", px(t.initial_stop), RED),
-        ("Targets", f"{px(t.t1)} / {px(t.t2)}", GREEN),
+        *_targets(t),
+        ("Strategy", html.escape(t.setup), None),
         ("Average exit", px(row["avg_exit"]), None),
         ("Gross P&L", rs(row["gross_pnl"], True), pnl_color(row["gross_pnl"])),
         ("Charges + taxes", rs(-row["costs"]), MUTED),
@@ -183,7 +193,7 @@ def exit_email(t, row: dict, day_pnl: float, day_trades: int, capital: float):
 
 
 def summary_email(day, bias: str, watchlist, closed: pd.DataFrame, open_positions, halted: bool,
-                  journal_stats: dict, capital: float):
+                  journal_stats: dict, capital: float, strategy: str = "orb"):
     n = 0 if closed is None else len(closed)
     net = 0.0 if not n else float(closed["net_pnl"].sum())
     wins = 0 if not n else int((closed["net_pnl"] > 0).sum())
@@ -198,12 +208,12 @@ def summary_email(day, bias: str, watchlist, closed: pd.DataFrame, open_position
         body += _rows([(f"{t.symbol} {t.side}", f"{t.remaining:,} @ {px(t.entry)} · stop {px(t.stop)}", None) for t in open_positions])
     body += _h("Today's setup")
     wl = ", ".join(f"{c.symbol} ({c.score})" for c in watchlist) or "none"
-    body += _rows([("Market bias", bias, None), ("Watchlist (score)", html.escape(wl), None),
+    body += _rows([("Strategy", html.escape(strategy), None), ("Market bias", bias, None), ("Watchlist (score)", html.escape(wl), None),
                    ("Daily limit hit", "Yes, stopped trading" if halted else "No", AMBER if halted else None)])
     s = journal_stats or {}
     if s.get("trades"):
         exp = s.get("expectancy_rs", 0)
-        body += _h(f"All paper trades so far ({s['trades']})")
+        body += _h(f"All {html.escape(strategy)} paper trades so far ({s['trades']})")
         body += _kpis([("Win rate", f"{s['win_rate_pct']}%", INK), ("Avg R:R", f"{s['avg_reward_to_risk']}", INK),
                        ("Expectancy", rs(exp, True), pnl_color(exp)), ("Net", rs(s['total_net_pnl'], True), pnl_color(s['total_net_pnl']))])
         verdict = ("Expectancy is positive so far. Keep collecting trades before trusting it."
@@ -211,7 +221,7 @@ def summary_email(day, bias: str, watchlist, closed: pd.DataFrame, open_position
         body += f'<div style="font-size:13px;color:{MUTED};margin-top:4px;">{verdict}</div>'
     title = f"Day summary · {rs(net, True)}"
     html_ = _shell(title, f"{pd.Timestamp(day):%A, %d %b %Y}", body, pnl_color(net) if n else INK)
-    text = f"Paper trading {pd.Timestamp(day):%Y-%m-%d}: {n} trades, net Rs {net:+.0f}. Simulated, no orders placed."
+    text = f"Paper trading {pd.Timestamp(day):%Y-%m-%d}: {n} trades ({strategy}), net Rs {net:+.0f}. Simulated, no orders placed."
     return sub, html_, text
 
 

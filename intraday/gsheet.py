@@ -7,7 +7,7 @@ in google_sheet/README.md. Settings (in .env, or Heroku config vars):
     GSHEET_URL=https://script.google.com/macros/s/.../exec
     GSHEET_SECRET=any-long-random-text      # must match SECRET in the script's properties
 
-The sheet gets two tabs, both updated in place (re-running a date replaces its rows):
+The sheet gets two tabs, both updated in place (re-running a date replaces that strategy's rows):
     Daily   date, status, bias, watchlist, trades, wins, losses, P&L, running totals
     Trades  every paper trade with entry, stop, exit, reason, P&L and R
 If the sheet can't be reached, paper trading carries on and the error is printed.
@@ -26,7 +26,7 @@ from .journal import summary_stats
 
 TRADE_COLS = ["date", "symbol", "side", "score", "entry_time", "entry", "initial_stop", "qty",
               "exit_time", "avg_exit", "exit_reason", "t1_hit", "gross_pnl", "costs", "net_pnl",
-              "r_multiple", "notes"]
+              "r_multiple", "notes", "strategy"]
 
 
 def configured() -> bool:
@@ -46,7 +46,7 @@ def _clean(v):
 
 def day_payload(day, status: str, bias: str = "", watchlist=None, trades: pd.DataFrame = None,
                 open_positions=None, halted: bool = False, journal: pd.DataFrame = None,
-                capital: float = None, note: str = "") -> dict:
+                capital: float = None, note: str = "", strategy: str = "orb") -> dict:
     t = trades if trades is not None and not trades.empty else pd.DataFrame(columns=TRADE_COLS)
     pnl = t["net_pnl"].astype(float) if not t.empty else pd.Series(dtype=float)
     js = summary_stats(journal, capital) if journal is not None and not journal.empty else {"trades": 0}
@@ -70,10 +70,11 @@ def day_payload(day, status: str, bias: str = "", watchlist=None, trades: pd.Dat
         "expectancy_rs": js.get("expectancy_rs", ""),
         "note": note,
         "updated": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "strategy": strategy,
     }
     rows = [{c: _clean(r.get(c, "")) for c in TRADE_COLS} for r in t.to_dict("records")]
     for r in rows:
-        r["date"] = row["date"]
+        r["date"], r["strategy"] = row["date"], strategy
     return {"day": {k: _clean(v) for k, v in row.items()}, "trades": rows}
 
 

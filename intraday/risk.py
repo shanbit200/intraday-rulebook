@@ -1,7 +1,7 @@
 """Phase 4: stop-loss, position size, targets, and trading costs."""
 import math
 from dataclasses import dataclass
-from typing import Optional
+from typing import Dict, Optional
 
 from .config import Config
 
@@ -13,12 +13,13 @@ def choose_stop(side: str, entry: float, orh: float, orl: float,
     "tighter" picks the stop closest to entry whose risk is still at least
     `min_risk_pct` of price; if neither fits, uses the wider one. Returns None
     when even the chosen stop is wider than `max_risk_pct` (skip the trade)."""
-    if side == "BUY":
-        opts = {"or": orl, "candle": candle_low}
-        valid = {k: v for k, v in opts.items() if v < entry}
-    else:
-        opts = {"or": orh, "candle": candle_high}
-        valid = {k: v for k, v in opts.items() if v > entry}
+    opts = {"or": orl, "candle": candle_low} if side == "BUY" else {"or": orh, "candle": candle_high}
+    return pick_stop(side, entry, opts, cfg)
+
+
+def pick_stop(side: str, entry: float, opts: Dict[str, float], cfg: Config = Config()) -> Optional[float]:
+    """Choose among named stop prices, as described in choose_stop."""
+    valid = {k: v for k, v in opts.items() if (v < entry if side == "BUY" else v > entry)}
     if not valid:
         return None
     if cfg.stop_mode in valid:

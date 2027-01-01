@@ -12,6 +12,7 @@ import paper_trade
 from intraday import Backtester, Config, dhan
 from intraday.data import synthetic_market, to_daily
 from intraday.dhan import DhanClient, DhanError
+from intraday.strategies import strategy_config
 
 BARS, NIFTY, META = synthetic_market(n_stocks=15, n_days=90, seed=5, start="2026-06-01")
 DAILY = {s: to_daily(b) for s, b in BARS.items()}
@@ -49,7 +50,7 @@ class FakeClient:
 @pytest.fixture(autouse=True)
 def clean(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    for k in ("DATABASE_URL", "GSHEET_URL", "SMTP_USER"):
+    for k in ("DATABASE_URL", "GSHEET_URL", "SMTP_USER", "STRATEGY"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(paper_trade.cycle, "bars", {})
     monkeypatch.setattr(paper_trade.cycle, "bias", {}, raising=False)
@@ -75,7 +76,8 @@ def run_main(monkeypatch, client, day, start, square_off, args=("--email", "off"
     monkeypatch.setattr(paper_trade, "DhanClient", lambda: client)
     monkeypatch.setattr(paper_trade, "NIFTY_200_SAMPLE", list(BARS))
     monkeypatch.setattr(paper_trade, "load_meta", lambda p: META)
-    monkeypatch.setattr(paper_trade, "Config", lambda capital: Config(capital=capital, square_off=square_off.time()))
+    monkeypatch.setattr(paper_trade, "strategy_config",
+                        lambda name, **kw: strategy_config(name, **kw, square_off=square_off.time()))
     monkeypatch.setattr(sys, "argv", ["paper_trade.py", *args])
     paper_trade.main()
     return clock.now
@@ -172,7 +174,7 @@ def test_replay_leaves_the_journal_alone_unless_asked(monkeypatch):
     monkeypatch.setattr(paper_trade.gsheet, "configured", lambda: True)
     monkeypatch.setattr(paper_trade.gsheet, "push", pushed.append)
     later = pd.DataFrame([{"symbol": "LATER", "entry_time": str(day + timedelta(days=5)), "net_pnl": 1.0,
-                           "side": "BUY", "r_multiple": 1.0, "costs": 0.0}])
+                           "side": "BUY", "r_multiple": 1.0, "costs": 0.0, "setup": "ORB"}])
     paper_trade.store.write_journal(later)
     args = ("--email", "off", "--date", str(day.date()))
     run_main(monkeypatch, FakeClient(), day, day, day + timedelta(hours=15, minutes=10), args)
@@ -193,7 +195,34 @@ def test_summary_is_marked_sent_only_when_sent(monkeypatch, fails, marked):
     tries = []
     n.mailer = SimpleNamespace(configured=True, send=lambda *a: tries.append(1) or len(tries) > fails)
     n.summary(res, day)
-    assert (f"summary|{day.date()}" in paper_trade.store.read_emailed()) == marked
+    assert (f"summary|{day.date()}|orb" in paper_trade.store.read_emailed()) == marked
     assert len(tries) == min(fails + 1, 3)
     n.summary(res, day)                                               # a re-run resends only if it never went out
     assert (len(tries) > min(fails + 1, 3)) == (not marked)
+
+
+def test_strategy_choice_and_separate_records(monkeypatch):
+    t = long_trade()
+    day = pd.Timestamp(t["entry_time"]).normalize()
+    close = day + timedelta(hours=15, minutes=10)
+    old = {"symbol": "OLD", "entry_time": "2026-01-05 10:00:00", "net_pnl": 1.0, "side": "BUY", "r_multiple": 1.0, "costs": 0.0}
+    paper_trade.store.write_journal(pd.DataFrame([{**old, "setup": "ORB"},          # from before strategies existed
+                                                  {**old, "symbol": t["symbol"], "entry_time": str(t["entry_time"]),
+                                                   "setup": "vwap_pullback"}]))      # same stock and time, other strategy
+    args = ("--email", "off", "--date", str(day.date()), "--to-journal")
+    pushed = []
+    monkeypatch.setattr(paper_trade.gsheet, "configured", lambda: True)
+    monkeypatch.setattr(paper_trade.gsheet, "push", pushed.append)
+    run_main(monkeypatch, FakeClient(), day, day, close, args)
+    orb, other = paper_trade.store.read_journal("orb"), paper_trade.store.read_journal("vwap_pullback")
+    assert {"OLD", t["symbol"]} <= set(orb["symbol"]) and other["symbol"].tolist() == [t["symbol"]]
+    assert pushed[-1]["day"]["strategy"] == "orb" and pushed[-1]["day"]["total_trades"] == len(orb)
+
+    monkeypatch.setenv("STRATEGY", "vwap_reversion")
+    run_main(monkeypatch, FakeClient(), day, day, close, args)
+    assert pushed[-1]["day"]["strategy"] == "vwap_reversion"
+    run_main(monkeypatch, FakeClient(), day, day, close, args + ("--strategy", "prev_day_breakout"))
+    assert pushed[-1]["day"]["strategy"] == "prev_day_breakout"        # the option beats .env
+    monkeypatch.setenv("STRATEGY", "nope")
+    with pytest.raises(SystemExit):
+        run_main(monkeypatch, FakeClient(), day, day, close, args)

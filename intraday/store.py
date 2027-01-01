@@ -45,7 +45,18 @@ def put(key: str, value: str) -> None:
 
 
 # ---- journal (every closed paper trade, kept across days) ----
-def read_journal() -> Optional[pd.DataFrame]:
+def read_journal(strategy: Optional[str] = None) -> Optional[pd.DataFrame]:
+    """The whole journal, or one strategy's trades. None if there is nothing."""
+    df = _read_journal()
+    if df is not None and "setup" in df:
+        # trades from before strategies were selectable say "ORB"
+        df["setup"] = df["setup"].fillna("orb").astype(str).str.lower()
+        if strategy:
+            df = df[df["setup"] == strategy]
+    return None if strategy and df is not None and df.empty else df
+
+
+def _read_journal() -> Optional[pd.DataFrame]:
     if using_db():
         txt = get("journal_csv")
         return pd.read_csv(io.StringIO(txt)) if txt else None

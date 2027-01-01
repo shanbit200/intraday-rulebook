@@ -8,7 +8,12 @@
   python run_backtest.py --csv data/bars.csv [--meta data/meta.csv] [--news data/news.csv]
                          [--events data/events.csv] [--bias data/gift_nifty.csv] [--index data/nifty.csv]
 
-Results are written to --out (default: results/).
+Add to any of these:
+  --strategy vwap_pullback     which strategy to test (default: orb); see --list-strategies
+  --compare                    test every strategy on the same data, side by side
+
+Results are written to --out (default: results/). --compare writes comparison.csv there
+and each strategy's files to a folder of its own.
 """
 import argparse
 import os
@@ -16,9 +21,11 @@ from datetime import timedelta
 
 import pandas as pd
 
-from intraday import Backtester, Config
+from intraday import Backtester
+from intraday.compare import compare, compare_report
 from intraday.data import (load_bias_series, load_csv, load_date_flags, load_meta, load_yfinance,
                            synthetic_market)
+from intraday.strategies import DEFAULT, STRATEGIES, ListStrategies, strategy_config
 
 NIFTY_200_SAMPLE = ["RELIANCE", "HDFCBANK", "ICICIBANK", "INFY", "TCS", "SBIN", "AXISBANK", "KOTAKBANK",
                     "LT", "BHARTIARTL", "ITC", "HINDUNILVR", "BAJFINANCE", "MARUTI", "TATAMOTORS", "M&M",
@@ -29,6 +36,18 @@ NIFTY_200_SAMPLE = ["RELIANCE", "HDFCBANK", "ICICIBANK", "INFY", "TCS", "SBIN", 
 
 def load_universe(path):
     return [l.strip().upper() for l in open(path) if l.strip() and not l.startswith("#")]
+
+
+def write_results(res, out) -> str:
+    os.makedirs(out, exist_ok=True)
+    res.trades.to_csv(os.path.join(out, "trades.csv"), index=False)
+    res.days.to_csv(os.path.join(out, "days.csv"), index=False)
+    res.weekly.to_csv(os.path.join(out, "weekly.csv"), index=False)
+    res.equity.to_csv(os.path.join(out, "equity.csv"))
+    report = res.report()
+    with open(os.path.join(out, "summary.txt"), "w") as f:
+        f.write(report + "\n")
+    return report
 
 
 def main():
@@ -48,9 +67,14 @@ def main():
     ap.add_argument("--compound", action="store_true")
     ap.add_argument("--no-costs", action="store_true")
     ap.add_argument("--out", default="results")
+    which = ap.add_mutually_exclusive_group()
+    which.add_argument("--strategy", choices=list(STRATEGIES), default=DEFAULT)
+    which.add_argument("--compare", action="store_true", help="test every strategy on the same data")
+    ap.add_argument("--list-strategies", action=ListStrategies)
     a = ap.parse_args()
 
-    cfg = Config(capital=a.capital, include_costs=not a.no_costs)
+    settings = dict(capital=a.capital, include_costs=not a.no_costs)
+    cfg = strategy_config(a.strategy, **settings)
     meta, index_bars, daily = load_meta(a.meta), None, None
     run_from, run_to = a.start, a.end
     if a.synthetic:
@@ -85,15 +109,15 @@ def main():
     bt = Backtester(bars, cfg, daily=daily, meta=meta, index_bars=index_bars,
                     bias_series=load_bias_series(a.bias), news=load_date_flags(a.news),
                     events=load_date_flags(a.events), compound=a.compound)
-    res = bt.run(start=run_from, end=run_to)
-    os.makedirs(a.out, exist_ok=True)
-    res.trades.to_csv(os.path.join(a.out, "trades.csv"), index=False)
-    res.days.to_csv(os.path.join(a.out, "days.csv"), index=False)
-    res.weekly.to_csv(os.path.join(a.out, "weekly.csv"), index=False)
-    res.equity.to_csv(os.path.join(a.out, "equity.csv"))
-    report = res.report()
-    open(os.path.join(a.out, "summary.txt"), "w").write(report + "\n")
-    print(report)
+    if a.compare:
+        table, results = compare(bt, run_from, run_to, **settings)
+        for name, res in results.items():
+            write_results(res, os.path.join(a.out, name))
+        table.to_csv(os.path.join(a.out, "comparison.csv"), index=False)
+        print(compare_report(table))
+        print(f"\nWrote comparison.csv and a folder per strategy to {a.out}/")
+        return
+    print(write_results(bt.run(start=run_from, end=run_to), a.out))
     print(f"\nWrote trades.csv, days.csv, weekly.csv, equity.csv, summary.txt to {a.out}/")
 
 

@@ -33,6 +33,7 @@ class Trade:
     fills: List[Fill] = field(default_factory=list)
     rules_followed: bool = True
     notes: str = ""
+    target_vwap: bool = False    # exit at VWAP instead of T1/T2 (t1 = t2 = VWAP at the signal)
 
     def __post_init__(self):
         self.initial_stop = self.initial_stop or self.stop
@@ -107,6 +108,12 @@ class Trade:
             px = min(o, self.stop) if long else max(o, self.stop)
             reason = "trail" if self.t1_hit and self.stop != self.entry else ("breakeven" if self.t1_hit else "stop")
             self._exit(t, self.remaining, px, reason, cfg)
+            return
+
+        # VWAP is the target: no T1/T2, trailing or wrong-side-of-VWAP exit
+        if self.target_vwap:
+            if (long and c >= vwap) or (not long and c <= vwap):
+                self._exit(t, self.remaining, c, "vwap_target", cfg)
             return
 
         # Step 14: T1 -> book half, stop to entry

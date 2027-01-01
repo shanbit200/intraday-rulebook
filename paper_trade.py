@@ -6,6 +6,7 @@ backtest, so paper results and backtest results follow the same rules.
 
   python paper_trade.py                         # run through the trading day (start any time after 9:00)
   python paper_trade.py --gift 0.6              # GIFT Nifty % change sets the bias (else Nifty's opening gap)
+  python paper_trade.py --strategy vwap_pullback   # default: STRATEGY in .env, else orb; see --list-strategies
   python paper_trade.py --once                  # one update and exit
   python paper_trade.py --date 2026-11-27       # replay a past day as if live (handy on weekends)
   python paper_trade.py --date 2026-11-27 --to-journal   # also record it, e.g. a day the Mac was off
@@ -31,12 +32,13 @@ from datetime import datetime, timedelta
 
 import pandas as pd
 
-from intraday import Backtester, Config
+from intraday import Backtester
 from intraday.data import load_meta
-from intraday.dhan import DhanClient, DhanError
+from intraday.dhan import DhanClient, DhanError, load_env
 from intraday.journal import COLUMNS, summary_stats
 from intraday.notify import Mailer, entry_email, exit_email, summary_email
 from intraday import gsheet, store
+from intraday.strategies import DEFAULT, STRATEGIES, ListStrategies, strategy_config
 from run_backtest import NIFTY_200_SAMPLE, load_universe
 
 OUT = "paper"
@@ -60,8 +62,8 @@ def closed_only(bars, now):
 
 
 def fmt_trade(t) -> str:
-    return (f"{t.symbol} {t.side} {t.qty} @ {t.entry:.2f}  stop {t.stop:.2f}  "
-            f"T1 {t.t1:.2f}{' (hit)' if t.t1_hit else ''}  T2 {t.t2:.2f}  left {t.remaining}")
+    goal = "target VWAP" if t.target_vwap else f"T1 {t.t1:.2f}{' (hit)' if t.t1_hit else ''}  T2 {t.t2:.2f}"
+    return (f"{t.symbol} {t.side} {t.qty} @ {t.entry:.2f}  stop {t.stop:.2f}  {goal}  left {t.remaining}")
 
 
 def cycle(client, universe, watch, daily, meta, cfg, day, now, gift, seen, refresh_all, notifier=None,
@@ -143,7 +145,7 @@ def cycle(client, universe, watch, daily, meta, cfg, day, now, gift, seen, refre
         j = store.read_journal()
         j = pd.concat([j if j is not None else pd.DataFrame(columns=COLUMNS), closed])
         j["entry_time"] = pd.to_datetime(j["entry_time"]).astype(str)
-        store.write_journal(j.drop_duplicates(["symbol", "entry_time"], keep="last").sort_values("entry_time", kind="stable"))
+        store.write_journal(j.drop_duplicates(["setup", "symbol", "entry_time"], keep="last").sort_values("entry_time", kind="stable"))
     print(f"  day P&L so far: Rs {closed['net_pnl'].sum() if not closed.empty else 0:+.0f} "
           f"({len(closed)} closed, {len(res.open_positions)} open)")
     if notifier:
@@ -158,8 +160,8 @@ cycle.bias = {}          # date -> index % change, fixed at the first cycle that
 class Notifier:
     """Sends each email once, remembering what was sent (paper/emailed.txt, or Postgres on Heroku)."""
 
-    def __init__(self, mode: str, capital: float):
-        self.mode, self.capital = mode, capital
+    def __init__(self, mode: str, capital: float, strategy: str = DEFAULT):
+        self.mode, self.capital, self.strategy = mode, capital, strategy
         self.mailer = Mailer(preview_dir=os.path.join(OUT, "emails"))
         self.sent = store.read_emailed()
 
@@ -183,26 +185,26 @@ class Notifier:
         bias = res.last_day.get("bias", "")
         if self.mode == "all":
             for t in res.open_positions:
-                self._once(f"entry|{t.symbol}|{t.entry_time}", lambda t=t: entry_email(t, bias, self.capital))
+                self._once(f"entry|{t.symbol}|{t.entry_time}|{t.setup}", lambda t=t: entry_email(t, bias, self.capital))
         rows = res.trades.to_dict("records")
         running = 0.0
         for i, (t, row) in enumerate(zip(res.closed_trades, rows), 1):
             running += row["net_pnl"]
-            self._once(f"exit|{t.symbol}|{t.entry_time}",
+            self._once(f"exit|{t.symbol}|{t.entry_time}|{t.setup}",
                        lambda t=t, row=row, running=running, i=i: exit_email(t, row, running, i, self.capital))
 
     def summary(self, res, day, once_per_day=True):
         """Day summary. Live runs send it once per date; replays send it every time."""
         if self.mode == "off" or res is None or not res.last_day:
             return
-        key = f"summary|{pd.Timestamp(day).date()}"
+        key = f"summary|{pd.Timestamp(day).date()}|{self.strategy}"
         if once_per_day and key in self.sent:
             return
-        jdf = store.read_journal()
+        jdf = store.read_journal(self.strategy)
         js = summary_stats(jdf, self.capital) if jdf is not None else {}
         ld = res.last_day
         email = summary_email(day, ld["bias"], ld["watchlist"], res.trades, res.open_positions,
-                              ld["halted"], js, self.capital)
+                              ld["halted"], js, self.capital, self.strategy)
         for wait in (60, 60, 0):                      # the run ends after this, so retry now
             if self._send(email):
                 if once_per_day:
@@ -223,16 +225,22 @@ def main():
     ap.add_argument("--to-journal", action="store_true",
                     help="with --date: add the replayed trades to the paper journal and Google Sheet")
     ap.add_argument("--email", choices=["all", "exits", "summary", "off"], default="summary")
+    ap.add_argument("--strategy", choices=list(STRATEGIES), help="default: STRATEGY in .env, else orb")
+    ap.add_argument("--list-strategies", action=ListStrategies)
     ap.add_argument("--test-email", action="store_true", help="send sample emails and exit")
     a = ap.parse_args()
     if a.to_journal and not a.date:
         ap.error("--to-journal needs --date")
 
-    cfg = Config(capital=a.capital)
+    load_env()
+    strategy = a.strategy or os.environ.get("STRATEGY") or DEFAULT
+    if strategy not in STRATEGIES:
+        ap.error(f"STRATEGY={strategy} in .env is not one of: {', '.join(STRATEGIES)}")
+    cfg = strategy_config(strategy, capital=a.capital)
     if a.test_email:
         send_samples(cfg, a.email)
         return
-    notifier = Notifier(a.email, cfg.capital)
+    notifier = Notifier(a.email, cfg.capital, cfg.strategy)
     if a.email != "off" and not notifier.mailer.configured:
         print("Email is not set up (SMTP_USER, SMTP_PASSWORD, EMAIL_TO in .env); emails will be saved to paper/emails/.")
     client = DhanClient()
@@ -244,7 +252,7 @@ def main():
         print(f"{day.date()} is a weekend. Use --date with a recent weekday to replay it.")
         return
 
-    print(f"Paper trading {day.date()} on {len(universe)} symbols, capital Rs {cfg.capital:,.0f}. "
+    print(f"Paper trading {day.date()} with {cfg.strategy} on {len(universe)} symbols, capital Rs {cfg.capital:,.0f}. "
           "Simulated fills only; no orders are sent.")
     print("Loading daily history for the filters ...")
     daily = client.load_daily(universe, day - timedelta(days=200), day - timedelta(days=1))
@@ -273,8 +281,8 @@ def main():
             first = False
             if res is None and now.time() >= datetime.strptime("09:45", "%H:%M").time():
                 print(f"No candles for {day.date()} by 9:45. Treating it as a market holiday and stopping.")
-                gsheet.push(gsheet.day_payload(day, "No data (holiday or Dhan problem)", journal=store.read_journal(),
-                                               capital=cfg.capital, note="no candles by 9:45"))
+                gsheet.push(gsheet.day_payload(day, "No data (holiday or Dhan problem)", journal=store.read_journal(cfg.strategy),
+                                               capital=cfg.capital, note="no candles by 9:45", strategy=cfg.strategy))
                 return
             still_open = res is not None and bool(res.open_positions)
             if a.once or now >= give_up_at or (now >= end_at and not still_open):
@@ -291,10 +299,10 @@ def main():
         print("Stopped before 3:15 PM, so no day summary was emailed. Run again after the close to send it.")
     if not replay or a.to_journal:
         sheet_day(res, day, cfg, day_over)
-    jdf = store.read_journal()
+    jdf = store.read_journal(cfg.strategy)
     if jdf is not None:
         s = summary_stats(jdf, cfg.capital)
-        print(f"\nPaper journal so far: {s.get('trades', 0)} trades, win rate {s.get('win_rate_pct')}%, "
+        print(f"\nPaper journal so far ({cfg.strategy}): {s.get('trades', 0)} trades, win rate {s.get('win_rate_pct')}%, "
               f"expectancy Rs {s.get('expectancy_rs')} per trade, net Rs {s.get('total_net_pnl')}")
 
 
@@ -303,17 +311,18 @@ def sheet_day(res, day, cfg, day_over: bool):
     if not gsheet.configured():
         return
     if res is None or not res.last_day:
-        gsheet.push(gsheet.day_payload(day, "No data", journal=store.read_journal(), capital=cfg.capital))
+        gsheet.push(gsheet.day_payload(day, "No data", journal=store.read_journal(cfg.strategy), capital=cfg.capital,
+                                       strategy=cfg.strategy))
         return
     ld = res.last_day
-    j = store.read_journal()
+    j = store.read_journal(cfg.strategy)
     if j is not None:                                 # running totals as of that day
         j = j[pd.to_datetime(j["entry_time"]) < pd.Timestamp(day) + timedelta(days=1)]
     status = ("Stopped early" if not day_over else "Daily limit hit" if ld["halted"]
               else "Traded" if not res.trades.empty else "No trades")
     skips = "; ".join(f"{k}: {v}" for k, v in (ld.get("skips") or {}).items())
     gsheet.push(gsheet.day_payload(day, status, ld["bias"], ld["watchlist"], res.trades, res.open_positions,
-                                   ld["halted"], j, cfg.capital, note=skips[:300]))
+                                   ld["halted"], j, cfg.capital, note=skips[:300], strategy=cfg.strategy))
 
 
 def send_samples(cfg, mode="summary"):
