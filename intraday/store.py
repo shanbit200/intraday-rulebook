@@ -2,7 +2,7 @@
 
 On your Mac they are plain files (paper/journal.csv, paper/emailed.txt, .env).
 On Heroku the disk is wiped at least once a day, so when DATABASE_URL is set
-(Heroku Postgres sets it) they go into one small Postgres table instead:
+(by Heroku Postgres, or to a Neon database, see HEROKU.md) they go into one small Postgres table instead:
 
     kv(key text primary key, value text, updated timestamptz)
 
@@ -10,6 +10,7 @@ Keys used: dhan_token, dhan_token_issued, journal_csv, emailed.
 """
 import io
 import os
+import time
 from typing import Optional
 
 import pandas as pd
@@ -22,26 +23,51 @@ def using_db() -> bool:
     return bool(os.environ.get("DATABASE_URL"))
 
 
+def connect(url: str):
+    """Open a Postgres database and make sure the table is there."""
+    import psycopg                                       # only needed with a database
+    url = url.replace("postgres://", "postgresql://", 1)
+    # keep the URL's own sslmode if it has one; never fall back to an unencrypted connection
+    ssl = {} if "sslmode=" in url else {"sslmode": os.environ.get("PGSSLMODE", "require")}
+    conn = psycopg.connect(url, autocommit=True, connect_timeout=15, **ssl)
+    conn.execute("CREATE TABLE IF NOT EXISTS kv (key text PRIMARY KEY, value text NOT NULL, "
+                 "updated timestamptz NOT NULL DEFAULT now())")
+    return conn
+
+
 def _db():
     global _conn
     if _conn is None or _conn.closed:
-        import psycopg                                   # only needed on Heroku
-        url = os.environ["DATABASE_URL"].replace("postgres://", "postgresql://", 1)
-        _conn = psycopg.connect(url, autocommit=True,
-                                sslmode=os.environ.get("PGSSLMODE", "require"))
-        _conn.execute("CREATE TABLE IF NOT EXISTS kv (key text PRIMARY KEY, value text NOT NULL, "
-                      "updated timestamptz NOT NULL DEFAULT now())")
+        _conn = connect(os.environ["DATABASE_URL"])
     return _conn
 
 
+def _execute(sql: str, params: tuple):
+    """Run a statement, reconnecting if the connection was lost. Neon pauses an idle database
+    and drops its connections, and a trading day has hours between saves. Running a statement
+    twice is harmless here: they only read, or set a key to a value."""
+    global _conn
+    import psycopg
+    for wait in (1, 3, None):
+        try:
+            return _db().execute(sql, params)
+        except psycopg.OperationalError:
+            if _conn is not None:
+                _conn.close()
+            _conn = None
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
 def get(key: str) -> Optional[str]:
-    row = _db().execute("SELECT value FROM kv WHERE key = %s", (key,)).fetchone()
+    row = _execute("SELECT value FROM kv WHERE key = %s", (key,)).fetchone()
     return row[0] if row else None
 
 
 def put(key: str, value: str) -> None:
-    _db().execute("INSERT INTO kv (key, value) VALUES (%s, %s) ON CONFLICT (key) "
-                  "DO UPDATE SET value = EXCLUDED.value, updated = now()", (key, value))
+    _execute("INSERT INTO kv (key, value) VALUES (%s, %s) ON CONFLICT (key) "
+             "DO UPDATE SET value = EXCLUDED.value, updated = now()", (key, value))
 
 
 # ---- journal (every closed paper trade, kept across days) ----

@@ -20,8 +20,23 @@ echo "== App"
 heroku apps:info -a "$APP" >/dev/null 2>&1 || heroku create "$APP"
 heroku git:remote -a "$APP" >/dev/null
 
-echo "== Add-ons (Postgres keeps the token and journal; Scheduler starts the daily run)"
-heroku addons -a "$APP" | grep -q heroku-postgresql || heroku addons:create heroku-postgresql:essential-0 -a "$APP" --wait
+echo "== Database (keeps the token and journal)"
+NEON="$(grep '^NEON_DATABASE_URL=' .env | head -1 | cut -d= -f2- | tr -d "\"'" || true)"
+CURRENT="$(heroku config:get DATABASE_URL -a "$APP")"
+if [ -n "$CURRENT" ]; then
+  if [ -n "$NEON" ] && [ "$CURRENT" != "$NEON" ]; then
+    echo "Still using the existing database. To move it to Neon: .venv/bin/python migrate_to_neon.py --app $APP --switch"
+  else
+    echo "already set up"
+  fi
+elif [ -n "$NEON" ]; then
+  heroku config:set -a "$APP" "DATABASE_URL=$NEON" >/dev/null
+  echo "using Neon"
+else
+  heroku addons:create heroku-postgresql:essential-0 -a "$APP" --wait
+fi
+
+echo "== Scheduler (starts the daily run)"
 heroku addons -a "$APP" | grep -q scheduler || heroku addons:create scheduler:standard -a "$APP"
 
 echo "== Settings from .env (values are not printed)"
@@ -29,7 +44,7 @@ args=(TZ=Asia/Kolkata)
 while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in ''|\#*) continue;; esac
   k="${line%%=*}"; v="${line#*=}"; v="${v%\"}"; v="${v#\"}"
-  [ "$k" = "DHAN_TOKEN_ISSUED" ] && continue
+  case "$k" in DHAN_TOKEN_ISSUED|DATABASE_URL|NEON_DATABASE_URL) continue;; esac
   [ -n "$v" ] && args+=("$k=$v")
 done < .env
 heroku config:set -a "$APP" "${args[@]}" >/dev/null
